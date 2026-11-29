@@ -644,28 +644,40 @@ def eval_overnight_command(
     split: str = typer.Option("heldout", "--split", help="practice or heldout"),
     difficulty: Optional[str] = typer.Option(None, "--difficulty"),
     task: Optional[list[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable)"),
-    suite: Optional[Path] = typer.Option(None, "--suite"),
-    base_model: str = typer.Option(
-        "ollama_chat/qwen2.5-coder:7b",
-        "--base-model",
-        help="Local Ollama model, or an openai/ model when --base-url is set",
+    suite: Optional[Path] = typer.Option(
+        None,
+        "--suite",
+        help="Eval manifest (default evals/v2/manifest.json)",
     ),
-    base_url: Optional[str] = typer.Option(None, "--base-url", help="OpenAI-compatible base URL for the base model"),
+    base_model: str = typer.Option("qwen/qwen3-coder", "--base-model"),
+    base_url: str = typer.Option("https://openrouter.ai/api/v1", "--base-url"),
     base_key_env: str = typer.Option("OPENROUTER_API_KEY", "--base-key-env"),
-    fallback_model: str = typer.Option("qwen/qwen3-coder", "--fallback-model"),
+    fallback_model: str = typer.Option("moonshotai/kimi-k2.7-code", "--fallback-model"),
     fallback_base_url: str = typer.Option("https://openrouter.ai/api/v1", "--fallback-base-url"),
     fallback_key_env: str = typer.Option("OPENROUTER_API_KEY", "--fallback-key-env"),
+    ollama_first: bool = typer.Option(
+        False,
+        "--ollama-first/--no-ollama-first",
+        help="Optional free first try with local qwen2.5-coder:7b",
+    ),
     max_attempts: int = typer.Option(3, "--max-attempts"),
     attempt_timeout: float = typer.Option(600.0, "--attempt-timeout"),
     max_cost_usd: float = typer.Option(5.0, "--max-cost-usd"),
 ) -> None:
-    """Local base model, one OpenRouter fallback, hard attempt and dollar caps."""
-    from roop.engines.routing import ModelSpec, RouteConfig, build_routed_engine, local_attempts
-    from roop.eval.compare import load_compare_suite
+    """OpenRouter base, one stronger fallback, optional free Ollama first try."""
+    from roop.engines.aider_engine import AiderEngine
+    from roop.engines.routing import (
+        OLLAMA_FIRST_MODEL,
+        ModelSpec,
+        RouteConfig,
+        build_routed_engine,
+        split_attempts,
+    )
     from roop.eval.retry_eval import run_retry_eval
+    from roop.eval.suite import load_suite, v2_suite_path
 
     config = RouteConfig(
-        base=ModelSpec(name=base_model, base_url=base_url or "", key_env=base_key_env if base_url else ""),
+        base=ModelSpec(name=base_model, base_url=base_url, key_env=base_key_env),
         fallback=ModelSpec(name=fallback_model, base_url=fallback_base_url, key_env=fallback_key_env),
         max_attempts=max_attempts,
         attempt_timeout_seconds=attempt_timeout,
@@ -675,15 +687,20 @@ def eval_overnight_command(
     if problem:
         typer.echo(f"overnight unavailable: {problem}", err=True)
         raise typer.Exit(code=1)
+    ollama_n, base_n, fallback_n = split_attempts(
+        max_attempts,
+        fallback=config.fallback is not None,
+        ollama_first=ollama_first,
+    )
+    prelude = AiderEngine(model=OLLAMA_FIRST_MODEL, timeout_seconds=attempt_timeout) if ollama_n else None
     base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout)
     fallback = config.fallback
     assert fallback is not None
-    fallback_engine = build_routed_engine(fallback, timeout_seconds=attempt_timeout)
-    base_n, fallback_n = local_attempts(config)
-    typer.echo(
-        f"route: base {base_engine.name} | fallback {fallback.name} "
-        f"via {fallback.base_url} (key from ${fallback.key_env})"
-    )
+    fallback_engine = build_routed_engine(fallback, timeout_seconds=attempt_timeout) if fallback_n else None
+    route: str = f"base {base_engine.name} | fallback {fallback.name} via {fallback.base_url} (key from ${fallback.key_env})"
+    if prelude is not None:
+        route = f"first {prelude.name} | " + route
+    typer.echo(f"route: {route}")
     typer.echo(
         f"caps: attempts={config.max_attempts} timeout={attempt_timeout:.0f}s max_usd={max_cost_usd}"
     )
@@ -698,16 +715,19 @@ def eval_overnight_command(
 
     rows = run_retry_eval(
         engine=base_engine,
-        suite=load_compare_suite(suite),
+        suite=load_suite(suite or v2_suite_path()),
         workspace=project,
         split=split,
         difficulty=difficulty,
         task_ids=list(task) if task else None,
         max_local_attempts=base_n,
-        escalation_engine=fallback_engine if fallback_n else None,
+        escalation_engine=fallback_engine,
         escalation_attempts=fallback_n,
+        prelude_engine=prelude,
+        prelude_attempts=ollama_n,
         max_seconds=config.max_attempts * attempt_timeout,
         max_cost_usd=max_cost_usd,
+        verify=True,
         on_attempt=on_attempt,
     )
     typer.echo((project / "summary.txt").read_text(encoding="utf-8").rstrip())

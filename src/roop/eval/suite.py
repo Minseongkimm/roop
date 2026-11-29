@@ -100,6 +100,10 @@ def default_suite_path() -> Path:
     return Path(__file__).resolve().parents[3] / "evals" / "v1" / "manifest.json"
 
 
+def v2_suite_path() -> Path:
+    return Path(__file__).resolve().parents[3] / "evals" / "v2" / "manifest.json"
+
+
 def is_noop_verify_command(command: str) -> bool:
     """Return True when a verify command would always pass or is empty."""
     text: str = command.strip().lower()

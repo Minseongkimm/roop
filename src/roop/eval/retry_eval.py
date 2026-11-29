@@ -37,6 +37,8 @@ def result_row(engine_name: str, task: EvalTask, outcome: RetryResult) -> dict[s
         "stop_reason": outcome.stop_reason,
         "elapsed_seconds": outcome.elapsed_seconds,
         "cost_usd": outcome.cost_usd,
+        "regression_rate": outcome.regression_rate,
+        "human_intervention": outcome.human_intervention,
         "attempts": [
             {key: value for key, value in asdict(item).items() if key != "excerpt"}
             for item in outcome.attempts
@@ -89,6 +91,9 @@ def run_retry_eval(
     escalation_attempts: int = 1,
     max_seconds: float = MAX_SECONDS_PER_RETRY_TASK,
     max_cost_usd: float | None = None,
+    prelude_engine: CodingEngine | None = None,
+    prelude_attempts: int = 0,
+    verify: bool = False,
     on_attempt: Callable[[str, AttemptRecord], None] | None = None,
 ) -> list[dict[str, object]]:
     """Resumable: tasks already in results.jsonl are skipped.
@@ -125,7 +130,10 @@ def run_retry_eval(
             max_local_attempts=max_local_attempts,
             escalation_engine=escalation_engine,
             escalation_attempts=escalation_attempts,
+            prelude_engine=prelude_engine,
+            prelude_attempts=prelude_attempts,
             max_seconds=max_seconds,
+            checks=_checks_for(task) if verify else None,
             on_attempt=(lambda record, tid=task.id: on_attempt(tid, record)) if on_attempt else None,
         )
         row: dict[str, object] = result_row(engine.name, task, outcome)
@@ -164,6 +172,12 @@ def run_retry_eval(
         )
     (workspace / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return ordered
+
+
+def _checks_for(task: EvalTask):
+    from roop.eval.verify import VerifyConfig
+
+    return VerifyConfig(allow_paths=task.allow_paths or "src/**", protected_globs=task.protected_globs)
 
 
 def _load(path: Path) -> dict[str, dict[str, object]]:

@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 
 from roop.engines.aider_engine import AiderEngine, run_process_group
 from roop.engines.base import EngineGeneration, EngineRequest
@@ -211,6 +212,14 @@ def test_route_accepts_ollama_base_and_openrouter_fallback(monkeypatch, tmp_path
     assert isinstance(env, dict)
     assert env["OPENAI_API_BASE"] == "https://openrouter.ai/api/v1"
     assert env["OPENAI_API_KEY"] == "test-key"
+
+
+def test_task_worktree_ignores_ambient_git_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_DIR", "/Users/minseongkim/Desktop/roop/.git")
+    monkeypatch.setenv("GIT_WORK_TREE", "/Users/minseongkim/Desktop/roop")
+    alpha: Path = ensure_task_worktree(tmp_path, "alpha")
+    assert (alpha / ".git").is_file()
+    assert (tmp_path / ".roop-seed" / ".git").is_dir()
 
 
 def test_task_worktrees_do_not_share_files(tmp_path: Path) -> None:

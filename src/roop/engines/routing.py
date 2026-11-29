@@ -21,9 +21,10 @@ from roop.engines.budget import (
 )
 
 OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-DEFAULT_BASE_MODEL: str = "ollama_chat/qwen2.5-coder:7b"
-DEFAULT_FALLBACK_MODEL: str = "qwen/qwen3-coder"
+DEFAULT_BASE_MODEL: str = "qwen/qwen3-coder"
+DEFAULT_FALLBACK_MODEL: str = "moonshotai/kimi-k2.7-code"
 DEFAULT_FALLBACK_KEY_ENV: str = "OPENROUTER_API_KEY"
+OLLAMA_FIRST_MODEL: str = "ollama_chat/qwen2.5-coder:7b"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,20 +49,44 @@ class RouteConfig:
     def problem(self) -> str:
         if self.max_attempts < 1:
             return "max_attempts must be >= 1"
+        base_problem: str = _remote_problem(self.base, "base")
+        if base_problem:
+            return base_problem
         if self.fallback is None:
             return ""
-        if not self.fallback.base_url or not self.fallback.name:
-            return "fallback base_url and model are required"
-        if not os.environ.get(self.fallback.key_env, "").strip():
-            return f"env {self.fallback.key_env} is empty"
-        return ""
+        return _remote_problem(self.fallback, "fallback")
+
+
+def split_attempts(max_attempts: int, *, fallback: bool, ollama_first: bool) -> tuple[int, int, int]:
+    """Return (ollama, base, fallback) counts. They sum to ``max_attempts``."""
+    if max_attempts < 1:
+        return (0, 0, 0)
+    remaining: int = max_attempts
+    ollama: int = 1 if ollama_first and remaining else 0
+    remaining -= ollama
+    fall: int = 1 if fallback and remaining else 0
+    remaining -= fall
+    return (ollama, remaining, fall)
 
 
 def local_attempts(config: RouteConfig) -> tuple[int, int]:
-    """Return (base attempts, fallback attempts). The sum is ``max_attempts``."""
-    if config.fallback is not None and config.max_attempts >= 2:
-        return (config.max_attempts - 1, 1)
-    return (config.max_attempts, 0)
+    """Return (base attempts, fallback attempts) with no free first try."""
+    _ollama, base, fall = split_attempts(
+        config.max_attempts,
+        fallback=config.fallback is not None,
+        ollama_first=False,
+    )
+    return (base, fall)
+
+
+def _remote_problem(spec: ModelSpec, label: str) -> str:
+    if spec.is_local:
+        return ""
+    if not spec.base_url or not spec.name:
+        return f"{label} base_url and model are required"
+    if not os.environ.get(spec.key_env, "").strip():
+        return f"env {spec.key_env} is empty"
+    return ""
 
 
 def build_routed_engine(

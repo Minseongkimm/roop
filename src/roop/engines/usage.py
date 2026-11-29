@@ -20,6 +20,8 @@ PRICE_PER_TOKEN: dict[str, tuple[float, float, float]] = {
     "qwen/qwen3-coder-next": (0.00000012, 0.0000008, 0.00000007),
     "qwen/qwen3-coder-flash": (0.000000195, 0.000000975, 0.000000039),
     "qwen/qwen3-coder-30b-a3b-instruct": (0.00000007, 0.00000028, 0.00000007),
+    # No published cache price; cached tokens use the prompt price.
+    "moonshotai/kimi-k2.7-code": (0.0000006, 0.000003, 0.0000006),
 }
 _GEN_ID_RE: re.Pattern[str] = re.compile(r"\b(gen-[A-Za-z0-9_-]+)\b")
 

@@ -59,7 +59,16 @@ FAILURE_GUIDE: dict[str, tuple[str, str]] = {
     ),
     "format": (
         "the engine did not produce a usable edit",
-        "Return the complete content of every editable file.",
+        "Return the complete content of every editable file. Do not leave the files unchanged.",
+    ),
+    "build": (
+        "the project does not build, typecheck, or import",
+        "Fix the syntax and imports so the build and typecheck pass before changing behavior.",
+    ),
+    "scope": (
+        "the edit broke an existing test or left the allowed paths",
+        "Only change allowed source files, stay under the file-count limit, and do not "
+        "break tests that already passed. Do not edit tests.",
     ),
     "other": (
         "the tests failed for an unclassified reason",
@@ -85,6 +94,8 @@ class TestRun:
     passed: bool
     output: str
     timed_out: bool = False
+    kind: str = ""
+    regression: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +120,7 @@ class AttemptRecord:
     provider_cost_usd: float = 0.0
     cache_cost_usd: float = 0.0
     cost_usd: float = 0.0
+    regression: bool = False
 
     def signature(self) -> tuple[str, tuple[str, ...]]:
         return (self.kind, self.failing_tests)
@@ -127,6 +139,8 @@ class RetryResult:
     elapsed_seconds: float
     stop_reason: str
     cost_usd: float = 0.0
+    regression_rate: float = 0.0
+    human_intervention: bool = False
     kinds: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -301,9 +315,12 @@ def run_retry_loop(
     temperatures: tuple[float, ...] = RETRY_TEMPERATURES,
     escalation_engine: CodingEngine | None = None,
     escalation_attempts: int = 1,
+    prelude_engine: CodingEngine | None = None,
+    prelude_attempts: int = 0,
     max_seconds: float = MAX_SECONDS_PER_RETRY_TASK,
     clock: Callable[[], float] | None = None,
     grader: Callable[[Path, str], TestRun] | None = None,
+    checks: object | None = None,
     on_attempt: Callable[[AttemptRecord], None] | None = None,
 ) -> RetryResult:
     """Run local attempts with failure-aware prompts, then optional escalation."""
@@ -318,7 +335,10 @@ def run_retry_loop(
     escalated: bool = False
     escalation_solved: bool = False
 
-    plan: list[tuple[CodingEngine, bool]] = [(engine, False)] * max(0, max_local_attempts)
+    plan: list[tuple[CodingEngine, bool]] = []
+    if prelude_engine is not None and prelude_attempts > 0:
+        plan += [(prelude_engine, False)] * prelude_attempts
+    plan += [(engine, False)] * max(0, max_local_attempts)
     if escalation_engine is not None:
         plan += [(escalation_engine, True)] * max(0, escalation_attempts)
 
@@ -351,6 +371,7 @@ def run_retry_loop(
             generation: EngineGeneration = current.generate(request)
         except Exception as exc:  # engine crash = format failure, keep going
             generation = EngineGeneration(format_ok=False, format_error=f"{type(exc).__name__}: {exc}")
+        touched: dict[str, bytes] = snapshot_tree(workdir)
         locked: tuple[str, ...] = changed_locked_paths(workdir, baseline, allowed)
         if locked:
             _revert_paths(workdir, baseline, locked)
@@ -358,15 +379,32 @@ def run_retry_loop(
         files_changed: bool = _changed(before, after, editable_files)
         unchanged_edit: bool = _is_unchanged_edit(generation, files_changed=files_changed)
         if not generation.format_ok and not files_changed and not unchanged_edit:
-            test: TestRun = TestRun(passed=False, output=_format_feedback(generation.format_error))
+            test: TestRun = TestRun(passed=False, output=_format_feedback(generation.format_error), kind="format")
             kind: str = "format"
-        else:
-            test = grade(workdir, test_command)
-            kind = "" if test.passed else classify_test_failure(test.output, timed_out=test.timed_out)
-            if unchanged_edit and not test.passed:
+        elif checks is not None:
+            from roop.eval.verify import VerifyConfig, verify_edit
+
+            if not isinstance(checks, VerifyConfig):
+                raise TypeError("checks must be a VerifyConfig")
+            test = verify_edit(
+                workdir=workdir,
+                test_command=test_command,
+                before=baseline,
+                touched=touched,
+                config=checks,
+            )
+            kind = "" if test.passed else (test.kind or classify_test_failure(test.output, timed_out=test.timed_out))
+            if unchanged_edit and not test.passed and test.kind != "scope":
                 previous: str = _previous_real_failure(history)
                 if previous:
-                    test = TestRun(passed=False, output=previous, timed_out=test.timed_out)
+                    test = TestRun(passed=False, output=previous, timed_out=test.timed_out, kind=kind)
+        else:
+            test = grade(workdir, test_command)
+            kind = "" if test.passed else (test.kind or classify_test_failure(test.output, timed_out=test.timed_out))
+            if unchanged_edit and not test.passed:
+                previous = _previous_real_failure(history)
+                if previous:
+                    test = TestRun(passed=False, output=previous, timed_out=test.timed_out, kind=kind)
         record: AttemptRecord = AttemptRecord(
             index=len(history),
             engine=getattr(current, "name", "engine"),
@@ -388,6 +426,7 @@ def run_retry_loop(
             provider_cost_usd=generation.provider_cost_usd,
             cache_cost_usd=generation.cache_cost_usd,
             cost_usd=generation.cost_usd,
+            regression=test.regression,
         )
         history.append(record)
         if on_attempt is not None:
@@ -417,6 +456,10 @@ def run_retry_loop(
         elapsed_seconds=round(now() - started, 3),
         stop_reason=stop_reason,
         cost_usd=round(sum(item.cost_usd for item in history), 10),
+        regression_rate=(
+            round(sum(1 for item in history if item.regression) / len(history), 4) if history else 0.0
+        ),
+        human_intervention=any(item.kind == "scope" or item.regression for item in history),
         kinds=tuple(item.kind for item in history if item.kind),
     )
 

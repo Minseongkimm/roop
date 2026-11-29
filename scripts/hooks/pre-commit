@@ -1,0 +1,12 @@
+#!/bin/sh
+# Run the unit tests before a commit.
+# Install with: git config --worktree core.hooksPath scripts/hooks
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+# Git exports these for the hook. Leaving them set makes pytest's git
+# commands operate on this repo instead of their temp directories.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+if [ -x .venv/bin/python ]; then
+  exec .venv/bin/python -m pytest -q
+fi
+exec python3 -m pytest -q

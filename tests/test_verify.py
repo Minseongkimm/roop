@@ -1,0 +1,234 @@
+"""Worker checks after an edit. The model is mocked; commands are local."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from roop.engines.base import EngineGeneration, EngineRequest
+from roop.engines.retry_loop import run_retry_loop
+from roop.engines.routing import (
+    DEFAULT_BASE_MODEL,
+    DEFAULT_FALLBACK_MODEL,
+    OPENROUTER_BASE_URL,
+    ModelSpec,
+    RouteConfig,
+    split_attempts,
+)
+from roop.eval.night_summary import render_night_summary
+from roop.eval.retry_eval import run_retry_eval
+from roop.eval.suite import load_suite
+from roop.eval.verify import VerifyConfig, verify_edit
+
+
+def test_defaults_are_openrouter_with_a_stronger_fallback() -> None:
+    assert DEFAULT_BASE_MODEL == "qwen/qwen3-coder"
+    assert DEFAULT_FALLBACK_MODEL == "moonshotai/kimi-k2.7-code"
+    assert DEFAULT_FALLBACK_MODEL != DEFAULT_BASE_MODEL
+    assert split_attempts(3, fallback=True, ollama_first=False) == (0, 2, 1)
+    assert split_attempts(3, fallback=True, ollama_first=True) == (1, 1, 1)
+
+
+def test_openrouter_route_requires_the_key_name_only(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    config = RouteConfig(
+        base=ModelSpec(DEFAULT_BASE_MODEL, base_url=OPENROUTER_BASE_URL, key_env="OPENROUTER_API_KEY"),
+        fallback=ModelSpec(DEFAULT_FALLBACK_MODEL, base_url=OPENROUTER_BASE_URL, key_env="OPENROUTER_API_KEY"),
+    )
+    assert config.problem() == "env OPENROUTER_API_KEY is empty"
+
+
+def test_build_failure_is_fed_into_the_next_attempt(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    class Engine:
+        name = "fake"
+
+        def generate(self, request: EngineRequest) -> EngineGeneration:
+            prompts.append(request.prompt)
+            target = request.workdir / "src" / "a.py"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if len(prompts) == 1:
+                target.write_text("def (\n", encoding="utf-8")
+            else:
+                target.write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            return EngineGeneration(format_ok=True, raw_output="edited")
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_ok.py").write_text(
+        "import unittest\nfrom src.a import ok\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(ok(), 1)\n",
+        encoding="utf-8",
+    )
+    result = run_retry_loop(
+        Engine(),
+        prompt="SPEC",
+        editable_files=("src/a.py",),
+        test_command="python3 -m unittest tests/test_ok.py",
+        workdir=tmp_path,
+        max_local_attempts=2,
+        checks=VerifyConfig(build_command="python3 -m compileall -q src", typecheck_command=""),
+    )
+    assert result.attempts[0].kind == "build"
+    assert "Fix the syntax and imports" in prompts[1]
+    assert "SyntaxError" in prompts[1] or "Sorry" in prompts[1] or "compileall" in prompts[1].lower() or "Error" in prompts[1]
+    assert result.attempts[1].passed
+
+
+def test_scope_and_regression_are_separate_from_assertions(tmp_path: Path) -> None:
+    outside = verify_edit(
+        workdir=tmp_path,
+        test_command="true",
+        before={"src/a.py": b"a"},
+        touched={"src/a.py": b"b", "notes.md": b"x"},
+        config=VerifyConfig(allow_paths="src/**", max_changed_files=8, build_command=""),
+        runner=_ok,
+    )
+    assert outside.kind == "scope"
+    assert outside.regression is False
+    too_many = verify_edit(
+        workdir=tmp_path,
+        test_command="true",
+        before={},
+        touched={f"src/{index}.py": b"x" for index in range(9)},
+        config=VerifyConfig(allow_paths="src/**", max_changed_files=8, build_command=""),
+        runner=_ok,
+    )
+    assert too_many.kind == "scope"
+    assert "limit is 8" in too_many.output
+    calls: list[str] = []
+
+    def runner(command: str, workdir: Path) -> tuple[int, str]:
+        calls.append(command)
+        if command.startswith("python3 -m unittest tests/test_old"):
+            return 1, "FAIL: test_old"
+        if "hidden" in command:
+            return 0, ""
+        return 0, ""
+
+    regressed = verify_edit(
+        workdir=tmp_path,
+        test_command="python3 -m unittest discover -s tests -p test_hidden.py -v",
+        before={"tests/test_old.py": b"ok", "tests/test_hidden.py": b"h", "src/a.py": b"a"},
+        touched={"tests/test_old.py": b"ok", "tests/test_hidden.py": b"h", "src/a.py": b"b"},
+        config=VerifyConfig(allow_paths="src/**", build_command="", typecheck_command="python3 -m mypy src"),
+        runner=runner,
+    )
+    assert calls[0].startswith("python3 -m mypy")
+    assert regressed.kind == "scope"
+    assert regressed.regression is True
+    assert "test_old" in regressed.output
+
+
+def test_import_failure_is_build_and_assertion_stays_assertion(tmp_path: Path) -> None:
+    imported = verify_edit(
+        workdir=tmp_path,
+        test_command="hidden",
+        before={"src/a.py": b"a"},
+        touched={"src/a.py": b"b"},
+        config=VerifyConfig(build_command="", typecheck_command=""),
+        runner=lambda command, workdir: (1, "ModuleNotFoundError: No module named 'src'"),
+    )
+    assert imported.kind == "build"
+    asserted = verify_edit(
+        workdir=tmp_path,
+        test_command="hidden",
+        before={"src/a.py": b"a"},
+        touched={"src/a.py": b"b"},
+        config=VerifyConfig(build_command="", typecheck_command=""),
+        runner=lambda command, workdir: (1, "AssertionError: 1 != 2"),
+    )
+    assert asserted.kind == "assertion"
+
+
+def test_results_record_regression_rate_and_intervention(tmp_path: Path) -> None:
+    class Breaker:
+        name = "fake"
+
+        def generate(self, request: EngineRequest) -> EngineGeneration:
+            target = request.workdir / "src" / "a.py"
+            target.write_text("VALUE = 2\n", encoding="utf-8")
+            return EngineGeneration(format_ok=True, raw_output="edited")
+
+    manifest = tmp_path / "suite.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "name": "tiny",
+                "tasks": [
+                    {
+                        "id": "one",
+                        "title": "One",
+                        "difficulty": "easy",
+                        "split": "heldout",
+                        "description": "edit",
+                        "allow_paths": "src/**",
+                        "verify_command": "python3 -m unittest discover -s tests -p test_hidden.py -v",
+                        "protected_globs": ["tests/test_hidden.py"],
+                        "src_files": ["src/a.py"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "run"
+    task = workspace / "one"
+    # The eval creates the worktree, then we cannot pre-seed easily.
+    # Drive the loop directly so the baseline contains the old test.
+    task.mkdir(parents=True)
+    (task / "src").mkdir()
+    (task / "src" / "a.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (task / "tests").mkdir()
+    (task / "tests" / "test_old.py").write_text(
+        "import unittest\nfrom src.a import VALUE\nclass T(unittest.TestCase):\n    def test_old(self):\n        self.assertEqual(VALUE, 1)\n",
+        encoding="utf-8",
+    )
+    (task / "tests" / "test_hidden.py").write_text(
+        "import unittest\nclass T(unittest.TestCase):\n    def test_hidden(self):\n        self.assertTrue(True)\n",
+        encoding="utf-8",
+    )
+    outcome = run_retry_loop(
+        Breaker(),
+        prompt="SPEC",
+        editable_files=("src/a.py",),
+        test_command="python3 -m unittest discover -s tests -p test_hidden.py -v",
+        workdir=task,
+        max_local_attempts=1,
+        checks=VerifyConfig(build_command="python3 -m compileall -q src"),
+    )
+    assert outcome.attempts[0].kind == "scope"
+    assert outcome.attempts[0].regression is True
+    assert outcome.regression_rate == 1.0
+    assert outcome.human_intervention is True
+    rows = run_retry_eval(
+        engine=Breaker(),
+        suite=load_suite(manifest),
+        workspace=tmp_path / "eval",
+        verify=True,
+        max_local_attempts=1,
+    )
+    # The installed tree has no pre-existing test, so this attempt is an assertion or build, not a crash.
+    assert rows[0]["task_id"] == "one"
+    assert "regression_rate" in rows[0]
+    assert "human_intervention" in rows[0]
+
+
+def test_night_summary_mentions_cost_per_success() -> None:
+    text = render_night_summary(
+        [
+            {"first_pass": True, "eventual": True, "regression_rate": 0, "human_intervention": False, "cost_usd": 1.5, "elapsed_seconds": 10},
+            {"first_pass": False, "eventual": False, "regression_rate": 1, "human_intervention": True, "cost_usd": 0.5, "elapsed_seconds": 30},
+        ]
+    )
+    assert "first-pass=1/2" in text
+    assert "eventual=1/2" in text
+    assert "regression_rate=0.50" in text
+    assert "human_interventions=1" in text
+    assert "cost_per_success=2.0000" in text
+    assert "seconds=40" in text
+
+
+def _ok(command: str, workdir: Path) -> tuple[int, str]:
+    return 0, ""
