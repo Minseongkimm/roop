@@ -28,6 +28,11 @@ def render_night_summary(rows: list[dict[str, object]], *, cost_usd: float | Non
         f"cost ${cost:.4f} ({per_success})",
         f"time {_format_duration(seconds)}",
     ]
+    breakdown: list[str] = _difficulty_breakdown(rows)
+    if breakdown:
+        lines.append("")
+        lines.append("By difficulty:")
+        lines.extend(breakdown)
     failed: list[str] = [_format_failure(row) for row in rows if not row.get("eventual")]
     if failed:
         lines.append("")
@@ -72,6 +77,35 @@ def load_result_rows(results_path: Path) -> list[dict[str, object]]:
                 if isinstance(row, dict):
                     rows.append(row)
     return rows
+
+
+
+def _difficulty_breakdown(rows: list[dict[str, object]]) -> list[str]:
+    grouped: dict[str, list[dict[str, object]]] = {}
+    for row in rows:
+        key: str = str(row.get("difficulty") or "").strip().lower()
+        if key not in {"easy", "medium", "hard"}:
+            continue
+        grouped.setdefault(key, []).append(row)
+    if not grouped:
+        return []
+    lines: list[str] = []
+    for key in ("easy", "medium", "hard"):
+        chunk: list[dict[str, object]] = grouped.get(key) or []
+        if not chunk:
+            continue
+        count: int = len(chunk)
+        first: int = sum(1 for row in chunk if row.get("first_pass"))
+        eventual: int = sum(1 for row in chunk if row.get("eventual"))
+        seconds: float = sum(float(row.get("elapsed_seconds") or 0) for row in chunk)
+        avg: float = seconds / count if count else 0.0
+        cost: float = sum(float(row.get("cost_usd") or 0) for row in chunk)
+        lines.append(
+            f"{key} first-pass {first}/{count} ({_pct(first, count)}) | "
+            f"eventual {eventual}/{count} ({_pct(eventual, count)}) | "
+            f"avg {_format_duration(avg)} | cost ${cost:.4f}"
+        )
+    return lines
 
 
 def _pct(value: int, total: int) -> str:

@@ -213,7 +213,9 @@ def test_run_summary_uses_settled_key_delta_not_task_sum(tmp_path: Path) -> None
     assert abs(state["spent_usd"] - 0.0086) < 1e-12
     text = write_night_summary(tmp_path / "run" / "results.jsonl", tmp_path / "overnight-summary.txt").read_text(encoding="utf-8")
     assert "cost $0.0086" in text
-    assert "cost $10.0000" not in text
+    headline = next(line for line in text.splitlines() if line.startswith("cost $"))
+    assert headline.startswith("cost $0.0086")
+    assert not headline.startswith("cost $10.0000")
 
 
 def test_run_summary_falls_back_to_task_sum_without_key_usage(tmp_path: Path) -> None:

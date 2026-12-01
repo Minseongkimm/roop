@@ -264,6 +264,24 @@ def test_generated_files_do_not_count_toward_the_file_limit(tmp_path: Path) -> N
     assert result.passed
 
 
+
+def test_night_summary_difficulty_breakdown() -> None:
+    text = render_night_summary(
+        [
+            {"difficulty": "easy", "first_pass": True, "eventual": True, "regression_rate": 0, "human_intervention": False, "cost_usd": 0.01, "elapsed_seconds": 10},
+            {"difficulty": "easy", "first_pass": False, "eventual": True, "regression_rate": 0, "human_intervention": False, "cost_usd": 0.02, "elapsed_seconds": 20},
+            {"difficulty": "medium", "first_pass": False, "eventual": False, "regression_rate": 0, "human_intervention": False, "cost_usd": 0.03, "elapsed_seconds": 30, "task_id": "mid-fail", "kinds": ["assertion"], "attempts": [{"passed": False, "kind": "assertion", "cause": "wrong", "failing_tests": ["test_mid"]}]},
+            {"difficulty": "hard", "first_pass": False, "eventual": True, "regression_rate": 0, "human_intervention": False, "cost_usd": 0.04, "elapsed_seconds": 40},
+            {"difficulty": "single", "first_pass": True, "eventual": True, "regression_rate": 0, "human_intervention": False, "cost_usd": 0.0, "elapsed_seconds": 5},
+        ]
+    )
+    assert "By difficulty:" in text
+    assert "easy first-pass 1/2 (50%) | eventual 2/2 (100%) | avg 15s | cost $0.0300" in text
+    assert "medium first-pass 0/1 (0%) | eventual 0/1 (0%) | avg 30s | cost $0.0300" in text
+    assert "hard first-pass 0/1 (0%) | eventual 1/1 (100%) | avg 40s | cost $0.0400" in text
+    assert "single" not in text.split("By difficulty:")[1]
+
+
 def test_night_summary_mentions_cost_per_success() -> None:
     text = render_night_summary(
         [
