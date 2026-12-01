@@ -8,7 +8,7 @@ from pathlib import Path
 SUMMARY_PATH: Path = Path.home() / "roop-runs" / "overnight-summary.txt"
 
 
-def render_night_summary(rows: list[dict[str, object]]) -> str:
+def render_night_summary(rows: list[dict[str, object]], *, cost_usd: float | None = None) -> str:
     count: int = len(rows)
     first: int = sum(1 for row in rows if row.get("first_pass"))
     eventual: int = sum(1 for row in rows if row.get("eventual"))
@@ -16,7 +16,8 @@ def render_night_summary(rows: list[dict[str, object]]) -> str:
     regression: float = (
         sum(float(row.get("regression_rate") or 0) for row in rows) / count if count else 0.0
     )
-    cost: float = sum(float(row.get("cost_usd") or 0) for row in rows)
+    task_sum: float = sum(float(row.get("cost_usd") or 0) for row in rows)
+    cost: float = task_sum if cost_usd is None else float(cost_usd)
     per_success: str = f"${cost / eventual:.4f}/success" if eventual else "-"
     seconds: float = sum(float(row.get("elapsed_seconds") or 0) for row in rows)
     lines: list[str] = [
@@ -37,13 +38,29 @@ def render_night_summary(rows: list[dict[str, object]]) -> str:
 
 def write_night_summary(results_path: Path, output_path: Path = SUMMARY_PATH) -> Path:
     rows: list[dict[str, object]] = load_result_rows(results_path)
-    text: str = render_night_summary(rows)
+    text: str = render_night_summary(rows, cost_usd=load_run_cost(results_path.parent / "run_state.json"))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(text, encoding="utf-8")
     markdown_path: Path = output_path.with_suffix(".md")
     if markdown_path != output_path:
         markdown_path.write_text(text, encoding="utf-8")
     return output_path
+
+
+def load_run_cost(run_state_path: Path) -> float | None:
+    """Prefer the OpenRouter /key run delta stored in run_state.json."""
+    if not run_state_path.is_file():
+        return None
+    try:
+        payload: object = json.loads(run_state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    billed: object = payload.get("billed_usd")
+    if isinstance(billed, bool) or not isinstance(billed, (int, float)):
+        return None
+    return float(billed)
 
 
 def load_result_rows(results_path: Path) -> list[dict[str, object]]:

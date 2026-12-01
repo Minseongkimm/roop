@@ -8,6 +8,7 @@ and is never written into the command line or model settings.
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -109,10 +110,8 @@ def build_routed_engine(
         )
     aider_model: str = spec.name if spec.name.startswith("openai/") else f"openai/{spec.name}"
     lookup = None
-    spend_snapshot = None
     if "openrouter.ai" in spec.base_url:
         lookup = openrouter_lookup(spec.base_url, spec.key_env)
-        spend_snapshot = openrouter_spend_snapshot(spec.base_url, spec.key_env)
     return AiderEngine(
         binary=binary,
         model=aider_model,
@@ -127,7 +126,6 @@ def build_routed_engine(
             "LITELLM_NUM_RETRIES": "0",
         },
         usage_lookup=lookup,
-        spend_snapshot=spend_snapshot,
     )
 
 
@@ -208,3 +206,44 @@ def openrouter_spend_snapshot(
         return usage_usd_from_key(payload)
 
     return snapshot
+
+
+def read_spend(snapshot: Callable[[], float | None]) -> float | None:
+    try:
+        value: float | None = snapshot()
+    except Exception:
+        return None
+    if value is None:
+        return None
+    return float(value)
+
+
+def settle_spend(
+    snapshot: Callable[[], float | None],
+    *,
+    previous: float | None = None,
+    attempts: int = 5,
+    delay_seconds: float = 1.0,
+    sleeper: Callable[[float], None] | None = None,
+) -> float | None:
+    """Re-read usage until two consecutive values agree, so a lagging /key total can settle."""
+    pause: Callable[[float], None] = sleeper or time.sleep
+    last: float | None = read_spend(snapshot)
+    if last is None:
+        return None
+    for _ in range(max(0, attempts - 1)):
+        pause(delay_seconds)
+        current: float | None = read_spend(snapshot)
+        if current is None:
+            return last
+        if current == last and (previous is None or current >= previous):
+            return current
+        last = current
+    return last
+
+
+def billed_usd(before: float | None, after: float | None) -> float | None:
+    if before is None or after is None:
+        return None
+    return max(0.0, after - before)
+

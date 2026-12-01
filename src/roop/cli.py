@@ -631,6 +631,21 @@ def eval_retry_command(
     typer.echo(f"tasks={len(rows)} workspace={project}")
 
 
+
+def _overnight_spend_snapshot(
+    base_url: str,
+    fallback_base_url: str,
+    base_key_env: str,
+    fallback_key_env: str,
+):
+    from roop.engines.routing import OPENROUTER_BASE_URL, openrouter_spend_snapshot
+
+    for url, key_env in ((base_url, base_key_env), (fallback_base_url, fallback_key_env)):
+        if "openrouter.ai" in (url or ""):
+            return openrouter_spend_snapshot(url or OPENROUTER_BASE_URL, key_env)
+    return None
+
+
 @eval_app.command("overnight")
 def eval_overnight_command(
     project: Path = typer.Option(
@@ -729,6 +744,7 @@ def eval_overnight_command(
         max_cost_usd=max_cost_usd,
         verify=True,
         on_attempt=on_attempt,
+        spend_snapshot=_overnight_spend_snapshot(base_url, fallback_base_url, base_key_env, fallback_key_env),
     )
     typer.echo((project / "summary.txt").read_text(encoding="utf-8").rstrip())
     typer.echo(f"tasks={len(rows)} workspace={project}")

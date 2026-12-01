@@ -14,7 +14,7 @@ from roop.engines.budget import (
     MAX_SECONDS_PER_GENERATION,
     MAX_SECONDS_PER_MULTIFILE_GENERATION,
 )
-from roop.engines.usage import AttemptUsage, has_reported_cost, usage_from_openrouter, usage_from_text
+from roop.engines.usage import AttemptUsage, usage_from_openrouter, usage_from_text
 
 AIDER_MODEL: str = f"ollama_chat/{DEFAULT_MODEL}"
 _STUB: str = '"""Empty implementation."""\n'
@@ -111,7 +111,6 @@ class AiderEngine:
         extra_args: tuple[str, ...] = (),
         name: str | None = None,
         usage_lookup: Callable[[str], dict[str, object]] | None = None,
-        spend_snapshot: Callable[[], float | None] | None = None,
     ) -> None:
         self._binary: str = binary or default_aider_binary()
         self._model: str = model
@@ -122,7 +121,6 @@ class AiderEngine:
         self._extra_env: dict[str, str] = dict(extra_env or {})
         self._extra_args: tuple[str, ...] = tuple(extra_args)
         self._usage_lookup: Callable[[str], dict[str, object]] | None = usage_lookup
-        self._spend_snapshot: Callable[[], float | None] | None = spend_snapshot
         if name:
             self.name = name
 
@@ -151,7 +149,6 @@ class AiderEngine:
         env: dict[str, str] = os.environ.copy()
         env["OLLAMA_API_BASE"] = _OLLAMA_BASE
         env.update(self._extra_env)
-        spend_before: float | None = self._snapshot_spend()
         try:
             completed: subprocess.CompletedProcess[str] = self._runner(  # type: ignore[operator]
                 command,
@@ -165,11 +162,11 @@ class AiderEngine:
             )
         except subprocess.TimeoutExpired as exc:
             raw_timeout: str = _output_text(exc.stdout, exc.stderr)
-            return _generation(False, "timeout", _trim_output(raw_timeout), self._usage(raw_timeout, spend_before))
+            return _generation(False, "timeout", _trim_output(raw_timeout), self._usage(raw_timeout))
         except OSError as exc:
             return _generation(False, str(exc), "", AttemptUsage(model=self._model))
         raw: str = _output_text(completed.stdout or "", completed.stderr or "")
-        usage: AttemptUsage = self._usage(raw, spend_before)
+        usage: AttemptUsage = self._usage(raw)
         if not _editable_files_changed(request, before):
             stdout: str = completed.stdout or ""
             stderr: str = completed.stderr or ""
@@ -178,7 +175,7 @@ class AiderEngine:
             return _generation(False, detail[:300] or "no editable file changed", _trim_output(raw), usage)
         return _generation(True, "", _trim_output(raw), usage)
 
-    def _usage(self, raw: str, spend_before: float | None = None) -> AttemptUsage:
+    def _usage(self, raw: str) -> AttemptUsage:
         usage: AttemptUsage = usage_from_text(raw, model=self._model)
         if self._usage_lookup is not None and usage.generation_id and not usage.cost_usd:
             try:
@@ -187,30 +184,7 @@ class AiderEngine:
                 payload = {}
             if payload:
                 usage = usage_from_openrouter(self._model, payload)
-        if spend_before is not None and not has_reported_cost(raw):
-            spend_after: float | None = self._snapshot_spend()
-            if spend_after is not None:
-                delta: float = max(0.0, spend_after - spend_before)
-                if delta:
-                    usage = AttemptUsage(
-                        model=usage.model,
-                        input_tokens=usage.input_tokens,
-                        output_tokens=usage.output_tokens,
-                        cached_tokens=usage.cached_tokens,
-                        provider_cost_usd=delta,
-                        cache_cost_usd=0.0,
-                        cost_usd=delta,
-                        generation_id=usage.generation_id,
-                    )
         return usage
-
-    def _snapshot_spend(self) -> float | None:
-        if self._spend_snapshot is None:
-            return None
-        try:
-            return self._spend_snapshot()
-        except Exception:
-            return None
 
 
 def run_process_group(

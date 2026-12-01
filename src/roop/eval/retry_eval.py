@@ -7,6 +7,8 @@ from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
+from roop.engines.routing import billed_usd, read_spend, settle_spend
+
 from roop.engines.base import CodingEngine
 from roop.engines.retry_loop import (
     MAX_LOCAL_ATTEMPTS,
@@ -95,6 +97,8 @@ def run_retry_eval(
     prelude_attempts: int = 0,
     verify: bool = False,
     on_attempt: Callable[[str, AttemptRecord], None] | None = None,
+    spend_snapshot: Callable[[], float | None] | None = None,
+    sleeper: Callable[[float], None] | None = None,
 ) -> list[dict[str, object]]:
     """Resumable: tasks already in results.jsonl are skipped.
 
@@ -111,6 +115,11 @@ def run_retry_eval(
     spent: float = sum(float(row.get("cost_usd") or 0) for row in done.values())
     skipped: list[str] = []
     run_stop: str = ""
+    state_path: Path = workspace / "run_state.json"
+    previous_state: dict[str, object] = _load_state(state_path)
+    usage_before: float | None = _as_float(previous_state.get("usage_before"))
+    if usage_before is None and spend_snapshot is not None:
+        usage_before = read_spend(spend_snapshot)
     for task in selected:
         if task.id in done:
             continue
@@ -150,11 +159,21 @@ def run_retry_eval(
         lines.append(
             f"run_stop: {run_stop} spent_usd={spent:.6f} skipped={','.join(skipped) or '-'}"
         )
-    (workspace / "run_state.json").write_text(
+    usage_after: float | None = None
+    if spend_snapshot is not None:
+        usage_after = settle_spend(spend_snapshot, previous=usage_before, sleeper=sleeper)
+    billed: float | None = billed_usd(usage_before, usage_after)
+    official: float = billed if billed is not None else spent
+    state_path.write_text(
         json.dumps(
             {
                 "stop_reason": run_stop or "completed",
-                "spent_usd": round(spent, 10),
+                "spent_usd": round(official, 10),
+                "estimated_usd": round(spent, 10),
+                "billed_usd": None if billed is None else round(billed, 10),
+                "usage_before": usage_before,
+                "usage_after": usage_after,
+                "cost_source": "openrouter_key" if billed is not None else "task_sum",
                 "skipped": skipped,
                 "max_cost_usd": max_cost_usd,
             }
@@ -190,3 +209,20 @@ def _load(path: Path) -> dict[str, dict[str, object]]:
             if row.get("task_id"):
                 found[str(row["task_id"])] = row
     return found
+
+
+def _load_state(path: Path) -> dict[str, object]:
+    if not path.is_file():
+        return {}
+    try:
+        payload: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _as_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+

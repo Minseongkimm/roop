@@ -21,8 +21,10 @@ from roop.engines.routing import (
     fetch_openrouter_generation,
     fetch_openrouter_key,
     local_attempts,
+    settle_spend,
     usage_usd_from_key,
 )
+from roop.eval.night_summary import write_night_summary
 from roop.engines.usage import has_reported_cost, usage_from_openrouter, usage_from_text
 from roop.eval.retry_eval import run_retry_eval
 from roop.eval.suite import load_suite
@@ -169,25 +171,73 @@ def test_engine_parses_cost_from_the_end_of_a_long_aider_log(tmp_path: Path) -> 
     assert "Cost: $0.0025 message" in generation.raw_output
 
 
-def test_engine_fills_cost_from_a_mocked_key_usage_delta(tmp_path: Path) -> None:
-    spends = iter([0.0100, 0.0125])
+def test_settle_spend_waits_until_consecutive_reads_agree() -> None:
+    values = iter([0.0180, 0.0186, 0.0186])
+    sleeps: list[float] = []
 
-    def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        workdir: Path = kwargs["cwd"]  # type: ignore[assignment]
-        (workdir / "src" / "a.py").write_text("x\n", encoding="utf-8")
-        return subprocess.CompletedProcess(command, 0, stdout="Tokens: 10 sent, 1 received.\n", stderr="")
+    settled = settle_spend(lambda: next(values), previous=0.0100, attempts=5, delay_seconds=1.0, sleeper=sleeps.append)
+    assert settled == 0.0186
+    assert sleeps == [1.0, 1.0]
 
-    generation = AiderEngine(
-        binary="aider",
-        model="openai/qwen/qwen3-coder",
-        num_ctx=None,
-        runner=runner,
-        spend_snapshot=lambda: next(spends),
-    ).generate(
-        EngineRequest(prompt="p", editable_files=("src/a.py",), test_command="true", workdir=tmp_path)
+
+def test_run_summary_uses_settled_key_delta_not_task_sum(tmp_path: Path) -> None:
+    reads = iter([0.0100, 0.0180, 0.0186, 0.0186])
+
+    class Spend:
+        name = "spend"
+
+        def generate(self, request: EngineRequest) -> EngineGeneration:
+            return EngineGeneration(
+                format_ok=False,
+                format_error="no edit",
+                model="qwen/qwen3-coder",
+                cost_usd=5.0,
+            )
+
+    rows = run_retry_eval(
+        engine=Spend(),
+        suite=_suite(tmp_path),
+        workspace=tmp_path / "run",
+        split="heldout",
+        max_local_attempts=1,
+        spend_snapshot=lambda: next(reads),
+        sleeper=lambda _delay: None,
     )
-    assert abs(generation.cost_usd - 0.0025) < 1e-12
-    assert generation.input_tokens == 10
+    assert [row["task_id"] for row in rows] == ["one", "two"]
+    assert rows[0]["cost_usd"] == 5.0
+    assert rows[1]["cost_usd"] == 5.0
+    state = json.loads((tmp_path / "run" / "run_state.json").read_text(encoding="utf-8"))
+    assert state["cost_source"] == "openrouter_key"
+    assert state["estimated_usd"] == 10.0
+    assert abs(state["billed_usd"] - 0.0086) < 1e-12
+    assert abs(state["spent_usd"] - 0.0086) < 1e-12
+    text = write_night_summary(tmp_path / "run" / "results.jsonl", tmp_path / "overnight-summary.txt").read_text(encoding="utf-8")
+    assert "cost $0.0086" in text
+    assert "cost $10.0000" not in text
+
+
+def test_run_summary_falls_back_to_task_sum_without_key_usage(tmp_path: Path) -> None:
+    class Spend:
+        name = "spend"
+
+        def generate(self, request: EngineRequest) -> EngineGeneration:
+            return EngineGeneration(format_ok=False, format_error="no edit", cost_usd=0.0042)
+
+    rows = run_retry_eval(
+        engine=Spend(),
+        suite=_suite(tmp_path),
+        workspace=tmp_path / "run",
+        split="heldout",
+        task_ids=["one"],
+        max_local_attempts=1,
+    )
+    assert rows[0]["cost_usd"] == 0.0042
+    state = json.loads((tmp_path / "run" / "run_state.json").read_text(encoding="utf-8"))
+    assert state["cost_source"] == "task_sum"
+    assert state["billed_usd"] is None
+    assert state["spent_usd"] == 0.0042
+    text = write_night_summary(tmp_path / "run" / "results.jsonl", tmp_path / "overnight-summary.txt").read_text(encoding="utf-8")
+    assert "cost $0.0042" in text
 
 
 def test_openrouter_key_usage_stays_in_the_header() -> None:
@@ -286,7 +336,6 @@ def test_route_accepts_ollama_base_and_openrouter_fallback(monkeypatch, tmp_path
 
     base = build_routed_engine(config.base, timeout_seconds=600, binary="aider", runner=runner)
     fallback = build_routed_engine(config.fallback, timeout_seconds=600, binary="aider", runner=runner)  # type: ignore[arg-type]
-    fallback._spend_snapshot = None
     fallback._usage_lookup = None
     base.generate(EngineRequest(prompt="p", editable_files=("src/a.py",), test_command="true", workdir=tmp_path))
     assert seen["command"][seen["command"].index("--model") + 1] == "ollama_chat/qwen2.5-coder:7b"  # type: ignore[index,union-attr]
