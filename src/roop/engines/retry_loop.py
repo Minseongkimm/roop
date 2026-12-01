@@ -54,8 +54,10 @@ FAILURE_GUIDE: dict[str, tuple[str, str]] = {
         "validate inputs before doing the work.",
     ),
     "timeout": (
-        "the code hangs or is too slow (likely an infinite loop)",
-        "Remove any loop that may not terminate and avoid blocking calls.",
+        "the generation timed out, or the code hangs",
+        "Finish a compact, complete solution quickly. If a previous attempt hung "
+        "with no tokens, do not wait on a long rewrite; write the full files directly. "
+        "Remove any loop that may not terminate.",
     ),
     "format": (
         "the engine did not produce a usable edit",
@@ -85,8 +87,9 @@ _AIDER_BANNER_RE: re.Pattern[str] = re.compile(
     r"^(?:>\s*)?(Detected dumb terminal\b|Aider v\d|Model:|Git repo:|Repo-map:|Added .+ to the chat\.)"
 )
 _UNEXPECTED_EXC_RE: re.Pattern[str] = re.compile(
-    r"^(?!AssertionError)([A-Za-z_][\w.]*(?:Error|Exception)):", re.MULTILINE
+    r"^\s*(?!AssertionError)([A-Za-z_][\w.]*(?:Error|Exception)):", re.MULTILINE
 )
+_ASSERTION_RE: re.Pattern[str] = re.compile(r"^\s*AssertionError: (.+)$", re.MULTILINE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +200,18 @@ def failure_excerpt(output: str, limit: int = _EXCERPT_CHARS) -> str:
     return text
 
 
+def expected_vs_actual(output: str, limit: int = 8) -> str:
+    """Pull AssertionError messages so the next prompt shows expected vs actual first."""
+    seen: list[str] = []
+    for match in _ASSERTION_RE.finditer(output or ""):
+        line: str = " ".join(match.group(1).split())
+        if line and line not in seen:
+            seen.append(line)
+        if len(seen) >= limit:
+            break
+    return "\n".join(f"- {item}" for item in seen)
+
+
 def summarize_changes(before: dict[str, bytes], after: dict[str, bytes], files: tuple[str, ...]) -> str:
     parts: list[str] = []
     for relative in files:
@@ -274,6 +289,9 @@ def build_retry_prompt(
         "",
         EXCEPTION_CONTRACT,
     ]
+    deltas: str = expected_vs_actual(last.excerpt or "")
+    if last.kind == "assertion" and deltas:
+        sections += ["", "Expected vs actual:", deltas]
     if last.unchanged_edit:
         sections += [
             "",
@@ -378,7 +396,15 @@ def run_retry_loop(
         after: dict[str, bytes] = snapshot_tree(workdir)
         files_changed: bool = _changed(before, after, editable_files)
         unchanged_edit: bool = _is_unchanged_edit(generation, files_changed=files_changed)
-        if not generation.format_ok and not files_changed and not unchanged_edit:
+        if not generation.format_ok and generation.format_error == "timeout" and not files_changed:
+            test: TestRun = TestRun(
+                passed=False,
+                output=_format_feedback("timeout"),
+                timed_out=True,
+                kind="timeout",
+            )
+            kind: str = "timeout"
+        elif not generation.format_ok and not files_changed and not unchanged_edit:
             test: TestRun = TestRun(passed=False, output=_format_feedback(generation.format_error), kind="format")
             kind: str = "format"
         elif checks is not None:

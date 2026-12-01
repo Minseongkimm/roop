@@ -140,6 +140,28 @@ def test_import_failure_is_build_and_assertion_stays_assertion(tmp_path: Path) -
         runner=lambda command, workdir: (1, "AssertionError: 1 != 2"),
     )
     assert asserted.kind == "assertion"
+    crashed = verify_edit(
+        workdir=tmp_path,
+        test_command="hidden",
+        before={"src/a.py": b"a"},
+        touched={"src/a.py": b"b"},
+        config=VerifyConfig(build_command="", typecheck_command=""),
+        runner=lambda command, workdir: (
+            1,
+            "ERROR: test_x (t.T)\n    AttributeError: 'Store' object has no attribute 'create_waitlist'\n",
+        ),
+    )
+    assert crashed.kind == "exception"
+    hung = verify_edit(
+        workdir=tmp_path,
+        test_command="hidden",
+        before={"src/a.py": b"a"},
+        touched={"src/a.py": b"b"},
+        config=VerifyConfig(build_command="", typecheck_command=""),
+        runner=lambda command, workdir: (1, "timeout"),
+    )
+    assert hung.kind == "timeout"
+
 
 
 def test_results_record_regression_rate_and_intervention(tmp_path: Path) -> None:

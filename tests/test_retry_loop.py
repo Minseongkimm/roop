@@ -10,6 +10,7 @@ from roop.engines.retry_loop import (
     EXCEPTION_CONTRACT,
     build_retry_prompt,
     classify_test_failure,
+    expected_vs_actual,
     failing_tests,
     run_retry_loop,
 )
@@ -73,6 +74,50 @@ def test_classify_common_unittest_failures() -> None:
     assert classify_test_failure("FAIL: test_a (t.T)\nAssertionError: ValueError not raised") == "exception"
     assert classify_test_failure("ERROR: test_a (t.T)\nTraceback\nTypeError: bad operand") == "exception"
     assert classify_test_failure("", timed_out=True) == "timeout"
+    indented = (
+        "ERROR: test_cancel_promotes_fifo_and_skips_too_large (t.T)\n"
+        "Traceback (most recent call last):\n"
+        '  File "t.py", line 41, in test_cancel\n'
+        '    service.join_waitlist(1, "ada@example.com", 3)\n'
+        "AttributeError: 'Store' object has no attribute 'create_waitlist_entry'\n"
+    )
+    assert classify_test_failure(indented) == "exception"
+
+
+def test_expected_vs_actual_is_front_of_retry_prompt() -> None:
+    from roop.engines.retry_loop import AttemptRecord
+
+    excerpt = (
+        "======================================================================\n"
+        "FAIL: test_total (t.T)\n"
+        "----------------------------------------------------------------------\n"
+        "Traceback (most recent call last):\n"
+        '  File "t.py", line 10, in test_total\n'
+        "    self.assertEqual(booking.total_cents, 1700)\n"
+        "AssertionError: 1800 != 1700\n"
+    )
+    assert expected_vs_actual(excerpt) == "- 1800 != 1700"
+    history = [
+        AttemptRecord(
+            index=0,
+            engine="aider",
+            temperature=0.0,
+            passed=False,
+            kind="assertion",
+            failing_tests=("test_total",),
+            changes="src/service.py: +4 -1",
+            cause="the code runs but returns a wrong value for some input",
+            excerpt=excerpt,
+            locked_reverted=(),
+            fresh_start=False,
+            elapsed_seconds=1.0,
+        )
+    ]
+    prompt = build_retry_prompt("SPEC", history, fresh_start=False)
+    assert "Expected vs actual:" in prompt
+    assert "- 1800 != 1700" in prompt
+    assert prompt.index("Expected vs actual:") < prompt.index("Failing test output:")
+
     out = "FAIL: test_b (t.T.test_b)\nERROR: test_a (t.T.test_a)\n"
     assert failing_tests(out) == ("test_a", "test_b")
 

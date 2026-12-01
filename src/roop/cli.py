@@ -677,6 +677,11 @@ def eval_overnight_command(
     ),
     max_attempts: int = typer.Option(3, "--max-attempts"),
     attempt_timeout: float = typer.Option(600.0, "--attempt-timeout"),
+    fallback_timeout: float = typer.Option(
+        180.0,
+        "--fallback-timeout",
+        help="Seconds for the stronger fallback attempt. Shorter than --attempt-timeout so a hung fallback dies sooner.",
+    ),
     max_cost_usd: float = typer.Option(5.0, "--max-cost-usd"),
 ) -> None:
     """OpenRouter base, one stronger fallback, optional free Ollama first try."""
@@ -711,13 +716,14 @@ def eval_overnight_command(
     base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout)
     fallback = config.fallback
     assert fallback is not None
-    fallback_engine = build_routed_engine(fallback, timeout_seconds=attempt_timeout) if fallback_n else None
+    fallback_engine = build_routed_engine(fallback, timeout_seconds=fallback_timeout) if fallback_n else None
     route: str = f"base {base_engine.name} | fallback {fallback.name} via {fallback.base_url} (key from ${fallback.key_env})"
     if prelude is not None:
         route = f"first {prelude.name} | " + route
     typer.echo(f"route: {route}")
     typer.echo(
-        f"caps: attempts={config.max_attempts} timeout={attempt_timeout:.0f}s max_usd={max_cost_usd}"
+        f"caps: attempts={config.max_attempts} timeout={attempt_timeout:.0f}s "
+        f"fallback_timeout={fallback_timeout:.0f}s max_usd={max_cost_usd}"
     )
 
     def on_attempt(task_id: str, record) -> None:  # type: ignore[no-untyped-def]

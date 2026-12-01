@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from roop.engines.retry_loop import TestRun
+from roop.engines.retry_loop import TestRun, classify_test_failure
 from roop.harness.fs_guard import match_allow_path, split_allow_paths
 
 MAX_CHANGED_FILES: int = 8
@@ -58,11 +58,14 @@ def verify_edit(
         regression_code, regression_out = run(regression_command, workdir)
         regression_failed = regression_code != 0
     if hidden_code != 0:
-        kind: str = "build" if _is_build_failure(hidden_out) else "assertion"
+        timed_out = (hidden_out or "").strip().lower() == "timeout"
+        kind: str = classify_test_failure(hidden_out, timed_out=timed_out)
+        if kind in {"import", "syntax"} or _is_build_failure(hidden_out):
+            kind = "build"
         text: str = hidden_out
         if regression_failed:
             text = f"{hidden_out}\n\nRegression:\n{regression_out}".strip()
-        return TestRun(passed=False, output=text, kind=kind, regression=regression_failed)
+        return TestRun(passed=False, output=text, kind=kind, timed_out=timed_out, regression=regression_failed)
     if regression_failed:
         return TestRun(passed=False, output=regression_out or "existing tests failed", kind="scope", regression=True)
     return TestRun(passed=True, output="")

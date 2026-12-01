@@ -188,3 +188,37 @@ def test_compare_keeps_pass_rates_for_a_fake_engine(tmp_path: Path) -> None:
     assert results[0].passed_at_1 is True
     assert results[0].passed_best is True
     assert (tmp_path / "run" / "scorecard.txt").is_file()
+
+
+
+def test_api_engine_streams_and_keeps_a_short_timeout_cap(tmp_path: Path) -> None:
+    seen: dict[str, object] = {}
+
+    def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen["command"] = command
+        seen["timeout"] = float(kwargs["timeout"])  # type: ignore[arg-type]
+        workdir: Path = kwargs["cwd"]  # type: ignore[assignment]
+        (workdir / "src" / "left.py").write_text("changed\n", encoding="utf-8")
+        (workdir / "src" / "right.py").write_text("changed\n", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="edited", stderr="")
+
+    engine = AiderEngine(
+        binary="aider",
+        model="openai/qwen/qwen3-coder",
+        timeout_seconds=180,
+        runner=runner,
+        extra_env={"OPENAI_API_BASE": "https://openrouter.ai/api/v1", "OPENAI_API_KEY": "x"},
+    )
+    engine.generate(
+        EngineRequest(
+            prompt="edit both",
+            editable_files=("src/left.py", "src/right.py"),
+            test_command="python3 -m unittest discover -s tests -v",
+            workdir=tmp_path,
+        )
+    )
+    command = seen["command"]
+    assert isinstance(command, list)
+    assert "--stream" in command
+    assert "--no-stream" not in command
+    assert seen["timeout"] == 180.0

@@ -62,6 +62,7 @@ def build_aider_command(
     binary: str,
     model: str,
     settings_path: Path,
+    stream: bool = False,
 ) -> list[str]:
     """Assemble one non-interactive whole-file Aider edit."""
     return [
@@ -75,7 +76,7 @@ def build_aider_command(
         "--no-auto-test",
         "--yes-always",
         "--no-pretty",
-        "--no-stream",
+        "--stream" if stream else "--no-stream",
         "--no-analytics",
         "--no-check-update",
         "--no-show-model-warnings",
@@ -121,6 +122,9 @@ class AiderEngine:
         self._extra_env: dict[str, str] = dict(extra_env or {})
         self._extra_args: tuple[str, ...] = tuple(extra_args)
         self._usage_lookup: Callable[[str], dict[str, object]] | None = usage_lookup
+        # API models can hang on a non-streaming completion; stream so a timeout
+        # still leaves token logs and so the provider is less likely to stall.
+        self._stream: bool = "OPENAI_API_BASE" in self._extra_env
         if name:
             self.name = name
 
@@ -142,6 +146,7 @@ class AiderEngine:
             binary=self._binary,
             model=self._model,
             settings_path=settings,
+            stream=self._stream,
         )
         if self._extra_args:
             insert_at: int = command.index("--message")
@@ -248,8 +253,12 @@ def _generation(format_ok: bool, format_error: str, raw: str, usage: AttemptUsag
 
 
 def _generation_timeout(request: EngineRequest, single_file_seconds: float) -> float:
-    """Several whole files need longer than one small file. The cap is not a delay."""
-    if len(request.editable_files) > 1:
+    """Several whole files may need longer than one small file, but never past the caller cap.
+
+    Local 7B defaults to 240s and may extend to 600s for multifile rewrites. A shorter
+    explicit timeout (the overnight fallback) is a hard cap so a hung API call dies sooner.
+    """
+    if len(request.editable_files) > 1 and single_file_seconds >= MAX_SECONDS_PER_GENERATION:
         return max(single_file_seconds, MAX_SECONDS_PER_MULTIFILE_GENERATION)
     return single_file_seconds
 
