@@ -109,8 +109,10 @@ def build_routed_engine(
         )
     aider_model: str = spec.name if spec.name.startswith("openai/") else f"openai/{spec.name}"
     lookup = None
+    spend_snapshot = None
     if "openrouter.ai" in spec.base_url:
         lookup = openrouter_lookup(spec.base_url, spec.key_env)
+        spend_snapshot = openrouter_spend_snapshot(spec.base_url, spec.key_env)
     return AiderEngine(
         binary=binary,
         model=aider_model,
@@ -125,6 +127,7 @@ def build_routed_engine(
             "LITELLM_NUM_RETRIES": "0",
         },
         usage_lookup=lookup,
+        spend_snapshot=spend_snapshot,
     )
 
 
@@ -157,3 +160,51 @@ def openrouter_lookup(base_url: str, key_env: str) -> Callable[[str], dict[str, 
         return fetch_openrouter_generation(generation_id, api_key=api_key, base_url=base_url)
 
     return lookup
+
+
+def fetch_openrouter_key(
+    *,
+    api_key: str,
+    base_url: str = OPENROUTER_BASE_URL,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, object]:
+    """GET OpenRouter key usage. The endpoint is free; the key stays in the header."""
+    with httpx.Client(timeout=30.0, transport=transport) as client:
+        response: httpx.Response = client.get(
+            f"{base_url.rstrip('/')}/key",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        response.raise_for_status()
+        payload: object = response.json()
+    if not isinstance(payload, dict):
+        return {}
+    return payload
+
+
+def usage_usd_from_key(payload: dict[str, object]) -> float:
+    """Read cumulative spend from a /api/v1/key body."""
+    data: object = payload.get("data")
+    source: dict[str, object] = data if isinstance(data, dict) else payload
+    value: object = source.get("usage")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return float(value)
+
+
+def openrouter_spend_snapshot(
+    base_url: str,
+    key_env: str,
+    transport: httpx.BaseTransport | None = None,
+) -> Callable[[], float | None]:
+    def snapshot() -> float | None:
+        api_key: str = os.environ.get(key_env, "").strip()
+        if not api_key:
+            return None
+        payload: dict[str, object] = fetch_openrouter_key(
+            api_key=api_key,
+            base_url=base_url,
+            transport=transport,
+        )
+        return usage_usd_from_key(payload)
+
+    return snapshot

@@ -1,4 +1,4 @@
-"""Turn a night run's results.jsonl into a short fixed-path summary."""
+"""Turn a night run's results.jsonl into a short readable morning report."""
 
 from __future__ import annotations
 
@@ -17,22 +17,36 @@ def render_night_summary(rows: list[dict[str, object]]) -> str:
         sum(float(row.get("regression_rate") or 0) for row in rows) / count if count else 0.0
     )
     cost: float = sum(float(row.get("cost_usd") or 0) for row in rows)
-    successes: int = eventual
-    per_success: str = f"{cost / successes:.4f}" if successes else "-"
+    per_success: str = f"${cost / eventual:.4f}/success" if eventual else "-"
     seconds: float = sum(float(row.get("elapsed_seconds") or 0) for row in rows)
-    return (
-        f"tasks={count}\n"
-        f"first-pass={first}/{count}\n"
-        f"eventual={eventual}/{count}\n"
-        f"regression_rate={regression:.2f}\n"
-        f"human_interventions={interventions}\n"
-        f"cost_usd={cost:.4f}\n"
-        f"cost_per_success={per_success}\n"
-        f"seconds={seconds:.0f}\n"
-    )
+    lines: list[str] = [
+        "Roop overnight",
+        f"first-pass {first}/{count} ({_pct(first, count)})",
+        f"eventual {eventual}/{count} ({_pct(eventual, count)})",
+        f"regressions {regression:.2f} | interventions {interventions}",
+        f"cost ${cost:.4f} ({per_success})",
+        f"time {_format_duration(seconds)}",
+    ]
+    failed: list[str] = [_format_failure(row) for row in rows if not row.get("eventual")]
+    if failed:
+        lines.append("")
+        lines.append("Failed:")
+        lines.extend(f"- {item}" for item in failed)
+    return "\n".join(lines) + "\n"
 
 
 def write_night_summary(results_path: Path, output_path: Path = SUMMARY_PATH) -> Path:
+    rows: list[dict[str, object]] = load_result_rows(results_path)
+    text: str = render_night_summary(rows)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(text, encoding="utf-8")
+    markdown_path: Path = output_path.with_suffix(".md")
+    if markdown_path != output_path:
+        markdown_path.write_text(text, encoding="utf-8")
+    return output_path
+
+
+def load_result_rows(results_path: Path) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     if results_path.is_file():
         for line in results_path.read_text(encoding="utf-8").splitlines():
@@ -40,6 +54,93 @@ def write_night_summary(results_path: Path, output_path: Path = SUMMARY_PATH) ->
                 row: object = json.loads(line)
                 if isinstance(row, dict):
                     rows.append(row)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(render_night_summary(rows), encoding="utf-8")
-    return output_path
+    return rows
+
+
+def _pct(value: int, total: int) -> str:
+    return f"{(100 * value / total):.0f}%" if total else "-"
+
+
+def _format_duration(seconds: float) -> str:
+    total: int = int(round(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}h {minutes}m {secs}s"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _format_failure(row: dict[str, object]) -> str:
+    task_id: str = str(row.get("task_id") or "?")
+    kind: str = _failure_kind(row)
+    reason: str = _short_reason(row)
+    if reason:
+        return f"{task_id}  {kind}  {reason}"
+    return f"{task_id}  {kind}"
+
+
+def _failure_kind(row: dict[str, object]) -> str:
+    kinds: object = row.get("kinds")
+    if isinstance(kinds, list) and kinds:
+        return str(kinds[-1])
+    for key in ("verify_kind", "stop_reason"):
+        value: object = row.get(key)
+        if value:
+            return str(value)
+    return "fail"
+
+
+def _short_reason(row: dict[str, object]) -> str:
+    attempts: object = row.get("attempts")
+    if isinstance(attempts, list):
+        for attempt in reversed(attempts):
+            if not isinstance(attempt, dict) or attempt.get("passed"):
+                continue
+            tests: object = attempt.get("failing_tests")
+            cause: str = str(attempt.get("cause") or "").strip()
+            if isinstance(tests, list) and tests:
+                names: str = ", ".join(str(item) for item in tests)
+                return _clip(f"{cause} ({names})" if cause else names)
+            if cause:
+                return _clip(cause)
+    output: str = str(row.get("verify_output") or "").strip()
+    if output:
+        picked: str = _first_useful_line(output)
+        if picked:
+            return _clip(picked)
+    stop: object = row.get("stop_reason")
+    return _clip(str(stop)) if stop and stop != "pass" else ""
+
+
+def _first_useful_line(output: str) -> str:
+    for raw in output.splitlines():
+        line: str = raw.strip()
+        if not line or line.startswith("=") or line.startswith("-") or line.endswith("..."):
+            continue
+        if any(
+            token in line
+            for token in (
+                "Error",
+                "path outside",
+                "changed ",
+                "FAIL",
+                "Assertion",
+                "limit is",
+                "protected",
+            )
+        ):
+            return line
+    for raw in output.splitlines():
+        line = raw.strip()
+        if line:
+            return line
+    return ""
+
+
+def _clip(text: str, limit: int = 160) -> str:
+    compact: str = " ".join(text.split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 3] + "..."

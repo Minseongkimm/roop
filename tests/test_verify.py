@@ -15,7 +15,7 @@ from roop.engines.routing import (
     RouteConfig,
     split_attempts,
 )
-from roop.eval.night_summary import render_night_summary
+from roop.eval.night_summary import render_night_summary, write_night_summary
 from roop.eval.retry_eval import run_retry_eval
 from roop.eval.suite import load_suite
 from roop.eval.verify import VerifyConfig, verify_edit
@@ -215,19 +215,85 @@ def test_results_record_regression_rate_and_intervention(tmp_path: Path) -> None
     assert "human_intervention" in rows[0]
 
 
+def test_generated_files_are_not_scope_violations(tmp_path: Path) -> None:
+    ignored = verify_edit(
+        workdir=tmp_path,
+        test_command="true",
+        before={"src/a.py": b"a"},
+        touched={
+            "src/a.py": b"b",
+            "tests/__pycache__/test_a.cpython-313.pyc": b"cache",
+            "src/__pycache__/a.cpython-313.pyc": b"cache",
+            ".pytest_cache/v/cache/nodeids": b"ids",
+            "src/mod.pyc": b"old",
+        },
+        config=VerifyConfig(allow_paths="src/**", max_changed_files=8, build_command=""),
+        runner=_ok,
+    )
+    assert ignored.passed
+    assert ignored.kind == ""
+    counted = verify_edit(
+        workdir=tmp_path,
+        test_command="true",
+        before={"src/a.py": b"a"},
+        touched={
+            "src/a.py": b"b",
+            "notes.md": b"x",
+            "tests/__pycache__/test_a.cpython-313.pyc": b"cache",
+        },
+        config=VerifyConfig(allow_paths="src/**", max_changed_files=8, build_command=""),
+        runner=_ok,
+    )
+    assert counted.kind == "scope"
+    assert "notes.md" in counted.output
+    assert "__pycache__" not in counted.output
+
+
+def test_generated_files_do_not_count_toward_the_file_limit(tmp_path: Path) -> None:
+    touched = {f"src/{index}.py": b"x" for index in range(8)}
+    touched["tests/__pycache__/test_a.cpython-313.pyc"] = b"cache"
+    touched[".pytest_cache/v/cache/nodeids"] = b"ids"
+    result = verify_edit(
+        workdir=tmp_path,
+        test_command="true",
+        before={},
+        touched=touched,
+        config=VerifyConfig(allow_paths="src/**", max_changed_files=8, build_command=""),
+        runner=_ok,
+    )
+    assert result.passed
+
+
 def test_night_summary_mentions_cost_per_success() -> None:
     text = render_night_summary(
         [
             {"first_pass": True, "eventual": True, "regression_rate": 0, "human_intervention": False, "cost_usd": 1.5, "elapsed_seconds": 10},
-            {"first_pass": False, "eventual": False, "regression_rate": 1, "human_intervention": True, "cost_usd": 0.5, "elapsed_seconds": 30},
+            {"first_pass": False, "eventual": False, "regression_rate": 1, "human_intervention": True, "cost_usd": 0.5, "elapsed_seconds": 30, "task_id": "broken", "kinds": ["assertion"], "attempts": [{"passed": False, "kind": "assertion", "cause": "wrong value", "failing_tests": ["test_add"]}]},
         ]
     )
-    assert "first-pass=1/2" in text
-    assert "eventual=1/2" in text
-    assert "regression_rate=0.50" in text
-    assert "human_interventions=1" in text
-    assert "cost_per_success=2.0000" in text
-    assert "seconds=40" in text
+    assert "first-pass 1/2 (50%)" in text
+    assert "eventual 1/2 (50%)" in text
+    assert "regressions 0.50 | interventions 1" in text
+    assert "cost $2.0000 ($2.0000/success)" in text
+    assert "time 40s" in text
+    assert "- broken  assertion  wrong value (test_add)" in text
+
+
+def test_morning_report_from_fixture_results(tmp_path: Path) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "night-results.jsonl"
+    output = tmp_path / "overnight-summary.txt"
+    written = write_night_summary(fixture, output)
+    text = written.read_text(encoding="utf-8")
+    assert written == output
+    assert (tmp_path / "overnight-summary.md").read_text(encoding="utf-8") == text
+    assert "first-pass 1/4 (25%)" in text
+    assert "eventual 2/4 (50%)" in text
+    assert "regressions 0.25 | interventions 1" in text
+    assert "cost $0.0300" in text
+    assert "time 3m 3s" in text
+    assert "- category-crud  assertion  the code runs but returns a wrong value for some input (test_create_category)" in text
+    assert "- place-order  scope  an edit went outside the allowed files" in text
+    assert "item-validate" not in text.split("Failed:")[1]
 
 
 def _ok(command: str, workdir: Path) -> tuple[int, str]:

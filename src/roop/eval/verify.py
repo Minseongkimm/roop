@@ -80,9 +80,33 @@ def _command_failure(command: str, workdir: Path, run: CommandRunner, label: str
 def _changed_paths(before: dict[str, bytes], after: dict[str, bytes]) -> list[str]:
     changed: list[str] = []
     for relative in sorted(set(before) | set(after)):
+        if is_generated_path(relative):
+            continue
         if before.get(relative) != after.get(relative):
             changed.append(relative)
     return changed
+
+
+_GENERATED_PARTS: frozenset[str] = frozenset(
+    {
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".eggs",
+        ".coverage",
+    }
+)
+_GENERATED_SUFFIXES: frozenset[str] = frozenset({".pyc", ".pyo", ".pyd"})
+
+
+def is_generated_path(relative: str) -> bool:
+    """Bytecode and tool caches are not scope violations."""
+    path: Path = Path(relative)
+    if path.suffix in _GENERATED_SUFFIXES:
+        return True
+    return any(part in _GENERATED_PARTS or part.endswith(".egg-info") for part in path.parts)
 
 
 def _scope_problem(changed: list[str], config: VerifyConfig) -> str:

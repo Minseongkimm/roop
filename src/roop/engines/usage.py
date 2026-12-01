@@ -24,6 +24,18 @@ PRICE_PER_TOKEN: dict[str, tuple[float, float, float]] = {
     "moonshotai/kimi-k2.7-code": (0.0000006, 0.000003, 0.0000006),
 }
 _GEN_ID_RE: re.Pattern[str] = re.compile(r"\b(gen-[A-Za-z0-9_-]+)\b")
+_TOKEN_LINE_RE: re.Pattern[str] = re.compile(
+    r"Tokens:\s*(?P<sent>[0-9.]+k?)\s*sent"
+    r"(?:,\s*(?P<cache_write>[0-9.]+k?)\s*cache write)?"
+    r"(?:,\s*(?P<cache_hit>[0-9.]+k?)\s*cache hit)?"
+    r",\s*(?P<received>[0-9.]+k?)\s*received",
+    re.IGNORECASE,
+)
+_COST_LINE_RE: re.Pattern[str] = re.compile(
+    r"Cost:\s*\$(?P<message>[0-9]*\.?[0-9]+)\s*message,"
+    r"\s*\$(?P<session>[0-9]*\.?[0-9]+)\s*session",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,15 +108,26 @@ def usage_from_openrouter(model: str, payload: dict[str, object]) -> AttemptUsag
 
 
 def usage_from_text(text: str, *, model: str) -> AttemptUsage:
-    """Pull the last usage JSON object out of an engine log, if one is there."""
-    payload: dict[str, object] | None = _extract_usage_payload(text or "")
+    """Read usage from a JSON payload or Aider's Tokens/Cost lines."""
+    log: str = text or ""
+    payload: dict[str, object] | None = _extract_usage_payload(log)
+    reported: AttemptUsage | None = _usage_from_aider_report(log, model=model)
     if payload is not None:
         usage: AttemptUsage = usage_from_openrouter(model, payload)
-        if usage.generation_id:
-            return usage
-        found: str = _generation_id(text or "")
-        if found:
-            return AttemptUsage(
+        generation_id: str = usage.generation_id or _generation_id(log)
+        if not usage.cost_usd and reported is not None and reported.cost_usd:
+            usage = AttemptUsage(
+                model=usage.model,
+                input_tokens=usage.input_tokens or reported.input_tokens,
+                output_tokens=usage.output_tokens or reported.output_tokens,
+                cached_tokens=usage.cached_tokens or reported.cached_tokens,
+                provider_cost_usd=reported.provider_cost_usd,
+                cache_cost_usd=reported.cache_cost_usd,
+                cost_usd=reported.cost_usd,
+                generation_id=generation_id,
+            )
+        elif generation_id and generation_id != usage.generation_id:
+            usage = AttemptUsage(
                 model=usage.model,
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
@@ -112,10 +135,69 @@ def usage_from_text(text: str, *, model: str) -> AttemptUsage:
                 provider_cost_usd=usage.provider_cost_usd,
                 cache_cost_usd=usage.cache_cost_usd,
                 cost_usd=usage.cost_usd,
-                generation_id=found,
+                generation_id=generation_id,
             )
         return usage
-    return AttemptUsage(model=model, generation_id=_generation_id(text or ""))
+    if reported is not None:
+        return reported
+    return AttemptUsage(model=model, generation_id=_generation_id(log))
+
+
+def has_reported_cost(text: str) -> bool:
+    """True when the log itself states a non-zero cost (JSON usage.cost or Aider Cost line)."""
+    payload: dict[str, object] | None = _extract_usage_payload(text or "")
+    if payload is not None:
+        data: dict[str, object] = payload
+        nested: object = payload.get("data")
+        if isinstance(nested, dict) and "usage" in nested:
+            data = nested
+        usage: object = data.get("usage")
+        if isinstance(usage, dict) and isinstance(usage.get("cost"), (int, float)) and float(usage["cost"]) > 0:
+            return True
+        if isinstance(usage, (int, float)) and not isinstance(usage, bool) and float(usage) > 0:
+            return True
+    cost_match: re.Match[str] | None = None
+    for match in _COST_LINE_RE.finditer(text or ""):
+        cost_match = match
+    return cost_match is not None and float(cost_match.group("message")) > 0
+
+
+def _usage_from_aider_report(text: str, *, model: str) -> AttemptUsage | None:
+    """Parse Aider lines like 'Tokens: 1.4k sent, 1.1k received.' and 'Cost: $0.0012 message, $0.0034 session.'"""
+    token_match: re.Match[str] | None = None
+    for match in _TOKEN_LINE_RE.finditer(text):
+        token_match = match
+    cost_match: re.Match[str] | None = None
+    for match in _COST_LINE_RE.finditer(text):
+        cost_match = match
+    if token_match is None and cost_match is None:
+        return None
+    input_tokens: int = _parse_token_count(token_match.group("sent")) if token_match else 0
+    output_tokens: int = _parse_token_count(token_match.group("received")) if token_match else 0
+    cached_tokens: int = _parse_token_count(token_match.group("cache_hit")) if token_match else 0
+    reported_cost: float | None = float(cost_match.group("message")) if cost_match else None
+    if reported_cost == 0:
+        reported_cost = None
+    provider, cache = _split_cost(model, input_tokens, output_tokens, cached_tokens, reported_cost)
+    return AttemptUsage(
+        model=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
+        provider_cost_usd=provider,
+        cache_cost_usd=cache,
+        cost_usd=provider + cache,
+        generation_id=_generation_id(text),
+    )
+
+
+def _parse_token_count(value: str | None) -> int:
+    raw: str = (value or "").strip().lower()
+    if not raw:
+        return 0
+    if raw.endswith("k"):
+        return int(round(float(raw[:-1]) * 1000))
+    return int(round(float(raw)))
 
 
 def _split_cost(
