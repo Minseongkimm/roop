@@ -104,6 +104,8 @@ def run_retry_eval(
 
     ``max_cost_usd`` stops the queue from starting another task. The task that
     crossed the cap still finishes, and its ``stop_reason`` stays its own.
+    With ``spend_snapshot``, the cap also checks OpenRouter's billed total before
+    each task, so calls that cost money but logged 0 still count.
     """
     workspace.mkdir(parents=True, exist_ok=True)
     results_path: Path = workspace / "results.jsonl"
@@ -123,6 +125,11 @@ def run_retry_eval(
     for task in selected:
         if task.id in done:
             continue
+        if max_cost_usd is not None and spend_snapshot is not None and usage_before is not None:
+            # Timed-out calls are billed but report 0 to Roop, so trust OpenRouter's live total.
+            live: float | None = read_spend(spend_snapshot)
+            if live is not None:
+                spent = max(spent, live - usage_before)
         if max_cost_usd is not None and spent >= max_cost_usd:
             run_stop = "cost_cap"
             skipped.append(task.id)

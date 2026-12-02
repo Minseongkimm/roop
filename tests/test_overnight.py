@@ -436,6 +436,32 @@ def test_cost_cap_does_not_start_the_next_task(tmp_path: Path) -> None:
     assert "skipped=two" in summary
 
 
+def test_cost_cap_uses_billed_spend_when_tasks_log_zero(tmp_path: Path) -> None:
+    reads = iter([1.00, 1.00, 1.60, 1.60, 1.60, 1.60, 1.60, 1.60])
+
+    class Silent:
+        name = "silent"
+
+        def generate(self, request: EngineRequest) -> EngineGeneration:
+            return EngineGeneration(format_ok=False, format_error="timeout", model="moonshotai/kimi-k2.7-code", cost_usd=0.0)
+
+    rows = run_retry_eval(
+        engine=Silent(),
+        suite=_suite(tmp_path),
+        workspace=tmp_path / "run",
+        split="heldout",
+        max_local_attempts=1,
+        max_cost_usd=0.5,
+        spend_snapshot=lambda: next(reads),
+        sleeper=lambda _delay: None,
+    )
+    assert [row["task_id"] for row in rows] == ["one"]
+    state = json.loads((tmp_path / "run" / "run_state.json").read_text(encoding="utf-8"))
+    assert state["stop_reason"] == "cost_cap"
+    assert state["skipped"] == ["two"]
+    assert abs(state["billed_usd"] - 0.6) < 1e-9
+
+
 def _suite(tmp_path: Path):
     manifest = tmp_path / "suite.json"
     manifest.write_text(
