@@ -13,6 +13,7 @@ def render_night_summary(
     *,
     cost_usd: float | None = None,
     lessons: list[dict[str, object]] | None = None,
+    rule_changes: dict[str, list[dict[str, object]]] | None = None,
 ) -> str:
     count: int = len(rows)
     first: int = sum(1 for row in rows if row.get("first_pass"))
@@ -51,14 +52,48 @@ def render_night_summary(
             lines.append(f"- [{row.get('status')}] {row.get('task_id')}: {_clip(first)}")
         if len(lessons) > 10:
             lines.append(f"- ... and {len(lessons) - 10} more")
+    lines.extend(_rule_lines(rule_changes))
     return "\n".join(lines) + "\n"
+
+
+def _rule_lines(changes: dict[str, list[dict[str, object]]] | None) -> list[str]:
+    """New failure patterns, rules promoted, and infra events from tonight (empty if none)."""
+    if not changes:
+        return []
+    infra: list[dict[str, object]] = [row for row in changes.get("seen", []) if row.get("infra")]
+    new: list[dict[str, object]] = [row for row in changes.get("new", []) if not row.get("infra")]
+    seen: list[dict[str, object]] = [row for row in changes.get("seen", []) if not row.get("infra")]
+    promoted: list[dict[str, object]] = changes.get("promoted", [])
+    lines: list[str] = []
+    if seen:
+        lines.append("")
+        lines.append("Failure patterns seen tonight:")
+        for row in seen:
+            tag: str = "NEW " if row in new else ""
+            lines.append(
+                f"- {tag}{row.get('pattern')}: {row.get('count')}x total, tasks {', '.join(row.get('tasks') or [])}"  # type: ignore[arg-type]
+            )
+    if promoted:
+        lines.append("")
+        lines.append(f"Rules promoted tonight ({len(promoted)}):")
+        for row in promoted:
+            lines.append(f"- {row.get('pattern')} (seen {row.get('count')}x): {_clip(str(row.get('instruction') or ''))}")
+    if infra:
+        lines.append("")
+        lines.append("Infra events (not counted as failures or lessons):")
+        for row in infra:
+            lines.append(f"- {row.get('pattern')}: {row.get('count')}x total")
+    return lines
 
 
 def write_night_summary(results_path: Path, output_path: Path = SUMMARY_PATH) -> Path:
     rows: list[dict[str, object]] = load_result_rows(results_path)
     state_path: Path = results_path.parent / "run_state.json"
     text: str = render_night_summary(
-        rows, cost_usd=load_run_cost(state_path), lessons=load_new_lessons(state_path)
+        rows,
+        cost_usd=load_run_cost(state_path),
+        lessons=load_new_lessons(state_path),
+        rule_changes=load_rule_changes(state_path),
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(text, encoding="utf-8")
@@ -229,3 +264,18 @@ def _clip(text: str, limit: int = 160) -> str:
     if len(compact) <= limit:
         return compact
     return compact[: limit - 3] + "..."
+
+
+def load_rule_changes(run_state_path: Path) -> dict[str, list[dict[str, object]]]:
+    """Failure patterns new, seen and promoted since this run started, per run_state.json."""
+    from roop.engines.rules import RuleStore
+
+    if not run_state_path.is_file():
+        return {}
+    try:
+        payload: object = json.loads(run_state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict) or not payload.get("rules_path") or not payload.get("started_at"):
+        return {}
+    return RuleStore(Path(str(payload["rules_path"]))).since(str(payload["started_at"]))

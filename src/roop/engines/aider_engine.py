@@ -5,11 +5,15 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import threading
+import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from roop.adapters.ollama import DEFAULT_MODEL, DEFAULT_NUM_CTX
 from roop.engines.base import EngineGeneration, EngineRequest
+from roop.engines.patterns import STALL
 from roop.engines.budget import (
     MAX_SECONDS_PER_GENERATION,
     MAX_SECONDS_PER_MULTIFILE_GENERATION,
@@ -19,6 +23,12 @@ from roop.engines.usage import AttemptUsage, usage_from_openrouter, usage_from_t
 AIDER_MODEL: str = f"ollama_chat/{DEFAULT_MODEL}"
 _STUB: str = '"""Empty implementation."""\n'
 _OLLAMA_BASE: str = "http://127.0.0.1:11434"
+# An API worker that prints nothing (no banner line, no streamed token) this long is stalled.
+DEFAULT_STALL_SECONDS: float = 120.0
+
+
+class StalledProcess(subprocess.TimeoutExpired):
+    """The process was killed because it stopped producing output (not the overall timeout)."""
 
 
 def default_aider_binary() -> str:
@@ -112,6 +122,7 @@ class AiderEngine:
         extra_args: tuple[str, ...] = (),
         name: str | None = None,
         usage_lookup: Callable[[str], dict[str, object]] | None = None,
+        stall_seconds: float | None = None,
     ) -> None:
         self._binary: str = binary or default_aider_binary()
         self._model: str = model
@@ -125,6 +136,11 @@ class AiderEngine:
         # API models can hang on a non-streaming completion; stream so a timeout
         # still leaves token logs and so the provider is less likely to stall.
         self._stream: bool = "OPENAI_API_BASE" in self._extra_env
+        # Silence watchdog. Only streaming (API) runs print as they go, so only they get it by
+        # default; a non-streaming local run is quiet until it ends. 0 turns it off.
+        self._stall_seconds: float = (
+            (DEFAULT_STALL_SECONDS if self._stream else 0.0) if stall_seconds is None else max(0.0, stall_seconds)
+        )
         if name:
             self.name = name
 
@@ -154,6 +170,10 @@ class AiderEngine:
         env: dict[str, str] = os.environ.copy()
         env["OLLAMA_API_BASE"] = _OLLAMA_BASE
         env.update(self._extra_env)
+        watch: dict[str, object] = {}
+        if self._stall_seconds > 0:
+            watch["stall_timeout"] = self._stall_seconds
+            env["PYTHONUNBUFFERED"] = "1"  # a piped Aider would otherwise buffer and look silent
         try:
             completed: subprocess.CompletedProcess[str] = self._runner(  # type: ignore[operator]
                 command,
@@ -164,6 +184,14 @@ class AiderEngine:
                 text=True,
                 stdin=subprocess.DEVNULL,
                 timeout=_generation_timeout(request, self._timeout_seconds),
+                **watch,
+            )
+        except StalledProcess as exc:
+            _restore_files(request, before)
+            stalled_raw: str = _output_text(exc.stdout, exc.stderr)
+            return replace(
+                _generation(False, "timeout", _trim_output(stalled_raw), AttemptUsage(model=self._model)),
+                infra_event=STALL,
             )
         except subprocess.TimeoutExpired as exc:
             raw_timeout: str = _output_text(exc.stdout, exc.stderr)
@@ -202,10 +230,17 @@ def run_process_group(
     capture_output: bool = True,
     text: bool = True,
     check: bool = False,
+    stall_timeout: float | None = None,
     **_ignored: object,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a command with stdin closed. On timeout, kill its process group."""
+    """Run a command with stdin closed. On timeout, kill its process group.
+
+    With ``stall_timeout`` the process is also killed (``StalledProcess``) when it prints
+    nothing to stdout or stderr for that many seconds.
+    """
     del stdin  # always closed; a caller cannot leave Aider waiting on a tty
+    if stall_timeout and stall_timeout > 0 and capture_output:
+        return _run_watched(command, cwd=cwd, env=env, timeout=timeout, stall_timeout=stall_timeout, check=check)
     proc: subprocess.Popen[str] = subprocess.Popen(
         command,
         cwd=cwd,
@@ -225,6 +260,86 @@ def run_process_group(
     if check and proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, command, stdout, stderr)
     return subprocess.CompletedProcess(command, proc.returncode or 0, stdout or "", stderr or "")
+
+
+def _run_watched(
+    command: list[str],
+    *,
+    cwd: Path | str | None,
+    env: dict[str, str] | None,
+    timeout: float | None,
+    stall_timeout: float,
+    check: bool,
+    clock: Callable[[], float] = time.monotonic,
+) -> subprocess.CompletedProcess[str]:
+    """Same contract as ``run_process_group`` plus the silence watchdog (bytes are read raw so a
+    partial line from a streaming model still counts as activity)."""
+    proc: subprocess.Popen[bytes] = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    started: float = clock()
+    last: list[float] = [started]
+    buffers: dict[str, bytearray] = {"out": bytearray(), "err": bytearray()}
+
+    def pump(stream: object, key: str) -> None:
+        read = getattr(stream, "read1", None) or getattr(stream, "read")
+        while True:
+            chunk: bytes = read(4096)
+            if not chunk:
+                return
+            buffers[key].extend(chunk)
+            last[0] = clock()
+
+    threads: list[threading.Thread] = [
+        threading.Thread(target=pump, args=(proc.stdout, "out"), daemon=True),
+        threading.Thread(target=pump, args=(proc.stderr, "err"), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+
+    def collected() -> tuple[str, str]:
+        for thread in threads:
+            thread.join(timeout=2)
+        return (
+            bytes(buffers["out"]).decode("utf-8", "replace"),
+            bytes(buffers["err"]).decode("utf-8", "replace"),
+        )
+
+    while True:
+        try:
+            proc.wait(timeout=0.2)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        now: float = clock()
+        if timeout is not None and now - started >= timeout:
+            _kill_process_group(proc.pid)
+            proc.wait()
+            out, err = collected()
+            raise subprocess.TimeoutExpired(command, timeout, output=out, stderr=err)
+        if now - last[0] >= stall_timeout:
+            _kill_process_group(proc.pid)
+            proc.wait()
+            out, err = collected()
+            raise StalledProcess(command, stall_timeout, output=out, stderr=err)
+    out, err = collected()
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, command, out, err)
+    return subprocess.CompletedProcess(command, proc.returncode or 0, out, err)
+
+
+def _restore_files(request: EngineRequest, before: dict[str, bytes]) -> None:
+    """Put the editable files back as they were before a killed run."""
+    for relative, original in before.items():
+        path: Path = request.workdir / relative
+        if not path.is_file() or path.read_bytes() != original:
+            path.write_bytes(original)
 
 
 def _kill_process_group(pid: int) -> None:

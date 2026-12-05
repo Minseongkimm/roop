@@ -30,6 +30,8 @@ tasks_app: typer.Typer = typer.Typer(help="Inspect and manage the SQLite task qu
 eval_app: typer.Typer = typer.Typer(help="Evaluation suite enqueue / run")
 app.add_typer(tasks_app, name="tasks")
 app.add_typer(eval_app, name="eval")
+rules_app: typer.Typer = typer.Typer(help="Global failure-pattern rules that improve every task")
+app.add_typer(rules_app, name="rules")
 
 DEFAULT_DB: Path = Path(".agent/roop-tasks.sqlite3")
 DEFAULT_EVAL_DB: Path = Path(".agent/roop-eval.sqlite3")
@@ -611,6 +613,16 @@ def eval_retry_command(
         help="Lessons file (default $ROOP_LESSONS_PATH or ~/.roop/lessons.jsonl); use --no-lessons to skip",
     ),
     no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
+    rules_path: Optional[Path] = typer.Option(
+        None,
+        "--rules-path",
+        help="Global failure rules file (default $ROOP_RULES_PATH or ~/.roop/rules.jsonl)",
+    ),
+    no_rules: bool = typer.Option(False, "--no-rules", help="Do not read or write the global failure rules"),
+    rule_min_occurrences: int = typer.Option(
+        2, "--rule-min-occurrences", help="Promote a failure pattern to a prompt rule after this many tasks/runs"
+    ),
+    no_checklist: bool = typer.Option(False, "--no-checklist", help="Do not add the edge-case checklist"),
     max_diff_lines: int = typer.Option(
         80, "--max-diff-lines", help="Discard a retry that changes more lines than this (0 = off)"
     ),
@@ -624,6 +636,7 @@ def eval_retry_command(
     from roop.engines.aider_engine import AiderEngine
     from roop.engines.escalation import build_escalation_engine, escalation_config
     from roop.engines.lessons import default_lessons_path
+    from roop.engines.rules import default_rules_path
     from roop.eval.compare import load_compare_suite
     from roop.eval.retry_eval import run_retry_eval
 
@@ -658,6 +671,9 @@ def eval_retry_command(
         escalation_engine=escalation_engine,
         on_attempt=on_attempt,
         lessons_path=None if no_lessons else (lessons_path or default_lessons_path()),
+        rules_path=None if no_rules else (rules_path or default_rules_path()),
+        rule_min_occurrences=rule_min_occurrences,
+        edge_checklist=not no_checklist,
         max_diff_lines=max_diff_lines,
         max_new_file_lines=max_new_file_lines,
     )
@@ -723,6 +739,16 @@ def eval_overnight_command(
         help="Lessons file (default $ROOP_LESSONS_PATH or ~/.roop/lessons.jsonl); use --no-lessons to skip",
     ),
     no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
+    rules_path: Optional[Path] = typer.Option(
+        None,
+        "--rules-path",
+        help="Global failure rules file (default $ROOP_RULES_PATH or ~/.roop/rules.jsonl)",
+    ),
+    no_rules: bool = typer.Option(False, "--no-rules", help="Do not read or write the global failure rules"),
+    rule_min_occurrences: int = typer.Option(
+        2, "--rule-min-occurrences", help="Promote a failure pattern to a prompt rule after this many tasks/runs"
+    ),
+    no_checklist: bool = typer.Option(False, "--no-checklist", help="Do not add the edge-case checklist"),
     max_diff_lines: int = typer.Option(
         80, "--max-diff-lines", help="Discard a retry that changes more lines than this (0 = off)"
     ),
@@ -732,10 +758,16 @@ def eval_overnight_command(
         help="Discard a newly created editable file over this many lines (0 = off)",
     ),
     no_fallback: bool = typer.Option(False, "--no-fallback", help="All attempts use the base model"),
+    stall_seconds: float = typer.Option(
+        120.0,
+        "--stall-seconds",
+        help="Kill an API worker that prints nothing this long and retry the attempt once (0 = off)",
+    ),
 ) -> None:
     """OpenRouter base, one stronger fallback, optional free Ollama first try."""
     from roop.engines.aider_engine import AiderEngine
     from roop.engines.lessons import default_lessons_path
+    from roop.engines.rules import default_rules_path
     from roop.engines.routing import (
         OLLAMA_FIRST_MODEL,
         ModelSpec,
@@ -767,10 +799,12 @@ def eval_overnight_command(
         ollama_first=ollama_first,
     )
     prelude = AiderEngine(model=OLLAMA_FIRST_MODEL, timeout_seconds=attempt_timeout) if ollama_n else None
-    base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout)
+    base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout, stall_seconds=stall_seconds)
     fallback = config.fallback
     fallback_engine = (
-        build_routed_engine(fallback, timeout_seconds=fallback_timeout) if fallback and fallback_n else None
+        build_routed_engine(fallback, timeout_seconds=fallback_timeout, stall_seconds=stall_seconds)
+        if fallback and fallback_n
+        else None
     )
     route: str = f"base {base_engine.name} | " + (
         f"fallback {fallback.name} via {fallback.base_url} (key from ${fallback.key_env})"
@@ -791,6 +825,8 @@ def eval_overnight_command(
             f"  {task_id} attempt {record.index + 1} [{record.model or record.engine}] {state} "
             f"({record.elapsed_seconds:.0f}s) tokens={record.input_tokens}/{record.output_tokens} "
             f"cache={record.cached_tokens} usd={record.cost_usd:.6f}"
+            + (f" patterns={','.join(record.patterns)}" if record.patterns else "")
+            + (f" stall_retries={record.stall_retries}" if record.stall_retries else "")
         )
 
     rows = run_retry_eval(
@@ -811,6 +847,9 @@ def eval_overnight_command(
         on_attempt=on_attempt,
         spend_snapshot=_overnight_spend_snapshot(base_url, fallback_base_url, base_key_env, fallback_key_env),
         lessons_path=None if no_lessons else (lessons_path or default_lessons_path()),
+        rules_path=None if no_rules else (rules_path or default_rules_path()),
+        rule_min_occurrences=rule_min_occurrences,
+        edge_checklist=not no_checklist,
         max_diff_lines=max_diff_lines,
         max_new_file_lines=max_new_file_lines,
     )
@@ -908,6 +947,52 @@ def _resolve_project_root(
     if cwd_agent.is_dir():
         return Path.cwd()
     return None
+
+
+@rules_app.command("seed")
+def rules_seed_command(
+    lessons: list[Path] = typer.Argument(..., help="Lessons files (lessons.jsonl) to classify and count"),
+    rules_path: Optional[Path] = typer.Option(
+        None, "--rules-path", help="Rules file (default $ROOP_RULES_PATH or ~/.roop/rules.jsonl)"
+    ),
+    min_occurrences: int = typer.Option(2, "--rule-min-occurrences"),
+) -> None:
+    """Count the failures in existing lessons files as failure patterns (safe to repeat)."""
+    from roop.engines.rules import RuleStore, default_rules_path, seed_from_lessons
+
+    target: Path = rules_path or default_rules_path()
+    store: RuleStore = RuleStore(target, min_occurrences=min_occurrences)
+    for path in lessons:
+        changes = seed_from_lessons(store, path)
+        typer.echo(f"{path}: {len(changes)} failure rows classified")
+    store.reconcile()
+    _echo_rules(store)
+
+
+@rules_app.command("show")
+def rules_show_command(
+    rules_path: Optional[Path] = typer.Option(
+        None, "--rules-path", help="Rules file (default $ROOP_RULES_PATH or ~/.roop/rules.jsonl)"
+    ),
+) -> None:
+    """List every failure pattern, how often it was seen, and which are active rules."""
+    from roop.engines.rules import RuleStore, default_rules_path
+
+    _echo_rules(RuleStore(rules_path or default_rules_path()))
+
+
+def _echo_rules(store) -> None:  # type: ignore[no-untyped-def]
+    rows = store.load()
+    typer.echo(f"rules file: {store.path} (promote at {store.min_occurrences}x)")
+    if not rows:
+        typer.echo("(no patterns yet)")
+        return
+    for row in sorted(rows, key=lambda item: (-int(item.get("count") or 0), str(item["pattern"]))):
+        state: str = "infra" if row.get("infra") else ("ACTIVE RULE" if row.get("promoted") else "counting")
+        typer.echo(
+            f"{row['pattern']}\t{row.get('count')}x\ttasks={','.join(row.get('tasks') or [])}\t{state}"
+            f"\tapplied={row.get('applied')} helped={row.get('helped')}"
+        )
 
 
 if __name__ == "__main__":

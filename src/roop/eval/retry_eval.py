@@ -12,6 +12,7 @@ from roop.engines.routing import billed_usd, read_spend, settle_spend
 
 from roop.engines.base import CodingEngine
 from roop.engines.lessons import LessonStore
+from roop.engines.rules import DEFAULT_MIN_OCCURRENCES, RuleStore
 from roop.engines.retry_loop import (
     MAX_LOCAL_ATTEMPTS,
     MAX_NEW_FILE_LINES,
@@ -106,6 +107,10 @@ def run_retry_eval(
     lessons_path: Path | None = None,
     max_diff_lines: int = MAX_RETRY_DIFF_LINES,
     max_new_file_lines: int = MAX_NEW_FILE_LINES,
+    rules_path: Path | None = None,
+    rule_min_occurrences: int = DEFAULT_MIN_OCCURRENCES,
+    edge_checklist: bool = False,
+    stall_retries: int = 1,
 ) -> list[dict[str, object]]:
     """Resumable: tasks already in results.jsonl are skipped.
 
@@ -116,6 +121,9 @@ def run_retry_eval(
     ``lessons_path`` turns on the persistent lessons store (read into prompts, written
     after failures and fixes). ``max_diff_lines`` is the retry diff-size guard.
     ``max_new_file_lines`` caps newly created editable files.
+    ``rules_path`` turns on the global failure rules (patterns counted across all tasks,
+    promoted after ``rule_min_occurrences`` into every first prompt). ``edge_checklist``
+    adds a boundary checklist from each spec to the first prompt.
     """
     workspace.mkdir(parents=True, exist_ok=True)
     results_path: Path = workspace / "results.jsonl"
@@ -131,6 +139,9 @@ def run_retry_eval(
     previous_state: dict[str, object] = _load_state(state_path)
     started_at: str = str(previous_state.get("started_at") or _now_iso())
     store: LessonStore | None = LessonStore(lessons_path) if lessons_path else None
+    rule_store: RuleStore | None = (
+        RuleStore(rules_path, min_occurrences=rule_min_occurrences) if rules_path else None
+    )
     usage_before: float | None = _as_float(previous_state.get("usage_before"))
     if usage_before is None and spend_snapshot is not None:
         usage_before = read_spend(spend_snapshot)
@@ -166,6 +177,10 @@ def run_retry_eval(
             max_new_file_lines=max_new_file_lines,
             lessons=store,
             task_id=task.id,
+            rules=rule_store,
+            edge_checklist=edge_checklist,
+            stall_retries=stall_retries,
+            run_id=started_at,
             on_attempt=(lambda record, tid=task.id: on_attempt(tid, record)) if on_attempt else None,
         )
         row: dict[str, object] = result_row(engine.name, task, outcome)
@@ -201,6 +216,7 @@ def run_retry_eval(
                 "max_cost_usd": max_cost_usd,
                 "started_at": started_at,
                 "lessons_path": str(lessons_path) if lessons_path else None,
+                "rules_path": str(rules_path) if rules_path else None,
             }
         )
         + "\n",

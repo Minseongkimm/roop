@@ -34,8 +34,11 @@ from roop.engines.feedback import (
     short_diff,
     targeted_feedback,
 )
+from roop.engines.checklist import checklist_block
 from roop.engines.harness import changed_locked_paths, restore_tree, snapshot_tree
 from roop.engines.lessons import LessonStore
+from roop.engines.patterns import STALL, PatternHit, classify_attempt
+from roop.engines.rules import RuleStore
 
 MAX_LOCAL_ATTEMPTS: int = 3
 RETRY_TEMPERATURES: tuple[float, ...] = (0.0, 0.2, 0.4)
@@ -153,6 +156,8 @@ class AttemptRecord:
     from_best: bool = False  # started from the best earlier attempt, not the last one
     detail: str = ""  # the assertion/exception message of the first failing test
     targeted: str = ""  # failing test source + traceback tail + functions involved
+    patterns: tuple[str, ...] = ()  # general failure patterns (patterns.py) this attempt showed
+    stall_retries: int = 0  # silent-worker kills that were retried without counting as an attempt
 
     def signature(self) -> tuple[str, tuple[str, ...]]:
         return (self.kind, self.failing_tests)
@@ -398,6 +403,10 @@ def run_retry_loop(
     max_new_file_lines: int = MAX_NEW_FILE_LINES,
     lessons: LessonStore | None = None,
     task_id: str = "",
+    rules: RuleStore | None = None,
+    edge_checklist: bool = False,
+    stall_retries: int = 1,
+    run_id: str = "",
 ) -> RetryResult:
     """Run local attempts with failure-aware prompts, then optional escalation.
 
@@ -409,6 +418,13 @@ def run_retry_loop(
     the tests still run; the tree is never reverted to empty. With ``lessons``
     and ``task_id``, earlier lessons go into the
     prompt and new failures and fixes are written back.
+
+    ``edge_checklist`` adds boundary-ish phrases pulled from the spec to the first prompt.
+    ``rules`` is the global failure-rule store: its promoted rules go into the first prompt
+    of every task, each failed attempt is classified into general patterns and counted
+    there, and the outcome is recorded for the rules that were shown. ``stall_retries`` is
+    how often an attempt whose worker went silent (``infra_event == "api_stall"``) is run
+    again without counting as an attempt; stalls are infra events, never lessons.
     """
     now: Callable[[], float] = clock or time.monotonic
     grade: Callable[[Path, str], TestRun] = grader or run_test_command
@@ -418,6 +434,16 @@ def run_retry_loop(
     required: dict[str, set[str]] = _required_exports(workdir, editable_files)
     history: list[AttemptRecord] = []
     snapshots: list[dict[str, bytes]] = []  # full tree after each attempt, same index as history
+    loop_run_id: str = run_id or f"{time.time():.3f}"
+    injected: tuple[str, ...] = ()
+    if edge_checklist:
+        extra: str = checklist_block(prompt)
+        if extra:
+            prompt = f"{prompt.rstrip()}\n\n{extra}"
+    if rules is not None:
+        rules_text, injected = rules.prompt_block()
+        if rules_text:
+            prompt = f"{prompt.rstrip()}\n\n{rules_text}"
     if lessons is not None and task_id:
         known: str = lessons.relevant(task_id, editable_files)
         if known:
@@ -454,6 +480,7 @@ def run_retry_loop(
         temperature: float = 0.0 if is_escalation else temperatures[min(step, len(temperatures) - 1)]
         before: dict[str, bytes] = snapshot_tree(workdir)
         attempt_started: float = now()
+        stalls: list[int] = []
 
         def edit(note: str = "") -> tuple[EngineGeneration, dict[str, bytes], tuple[str, ...], dict[str, bytes]]:
             request: EngineRequest = EngineRequest(
@@ -470,10 +497,15 @@ def run_retry_loop(
                 workdir=workdir,
                 temperature=temperature,
             )
-            try:
-                made: EngineGeneration = current.generate(request)
-            except Exception as exc:  # engine crash = format failure, keep going
-                made = EngineGeneration(format_ok=False, format_error=f"{type(exc).__name__}: {exc}")
+            made: EngineGeneration = _generate(current, request)
+            retried: int = 0
+            while made.infra_event == STALL and retried < max(0, stall_retries):
+                # A silent worker is an infra event, not a failed attempt: run the same attempt again.
+                retried += 1
+                stalls.append(retried)
+                _record_infra(rules, hit_for_stall(), task_id, f"{loop_run_id}:stall{len(history)}-{len(stalls)}")
+                restore_tree(workdir, before)
+                made = _merge_generations(made, _generate(current, request))
             seen: dict[str, bytes] = snapshot_tree(workdir)
             gone: tuple[str, ...] = changed_locked_paths(workdir, baseline, allowed)
             if gone:
@@ -556,6 +588,25 @@ def run_retry_loop(
         graded: bool = kind in _RAN_KINDS or kind in {"other", ""}
         blocks: dict[str, str] = {} if test.passed else failure_blocks(test.output)
         first_block: str = next(iter(blocks.values()), "")
+        hits: list[PatternHit] = (
+            []
+            if test.passed
+            else classify_attempt(
+                kind=kind,
+                blocks={
+                    name: (failure_cause(block), failing_line(block, workdir, editable_files), block[-600:])
+                    for name, block in blocks.items()
+                },
+                diff_lines=size,
+                oversize_rejected=rejected,
+                input_tokens=generation.input_tokens,
+                output_tokens=generation.output_tokens,
+                files_changed=files_changed,
+                stalled=generation.infra_event == STALL,
+                detail=failure_cause(test.output),
+            )
+        )
+        stalled_out: bool = any(hit.pattern == STALL for hit in hits)
         record: AttemptRecord = AttemptRecord(
             index=len(history),
             engine=getattr(current, "name", "engine"),
@@ -588,10 +639,18 @@ def run_retry_loop(
                 if kind in _RAN_KINDS or kind == "other"
                 else ""
             ),
+            patterns=tuple(hit.pattern for hit in hits),
+            stall_retries=len(stalls),
         )
         history.append(record)
         snapshots.append(after)
-        if lessons is not None and task_id:
+        if rules is not None:
+            for hit in hits:
+                if hit.pattern == STALL:
+                    _record_infra(rules, hit, task_id, f"{loop_run_id}:{len(history)}")
+                else:
+                    rules.record(hit, task_id=task_id, run_id=loop_run_id, raw_cause=hit.evidence)
+        if lessons is not None and task_id and not stalled_out:
             _write_lessons(
                 lessons, task_id, editable_files, record, blocks, workdir, history[:-1], before, after
             )
@@ -606,6 +665,8 @@ def run_retry_loop(
             stop_reason = "pass"
     if stop_reason == "exhausted":
         stop_reason = "attempt_cap"
+    if rules is not None and injected and history:
+        rules.record_outcome(injected, passed=any(item.passed for item in history), first_try=history[0].passed)
 
     first_pass: bool = bool(local_attempts >= 1 and history[0].passed)
     local_eventual: bool = any(item.passed for item in history[:local_attempts])
@@ -628,6 +689,23 @@ def run_retry_loop(
         human_intervention=any(item.kind == "scope" or item.regression for item in history),
         kinds=tuple(item.kind for item in history if item.kind),
     )
+
+
+def _generate(engine: CodingEngine, request: EngineRequest) -> EngineGeneration:
+    try:
+        return engine.generate(request)
+    except Exception as exc:  # engine crash = format failure, keep going
+        return EngineGeneration(format_ok=False, format_error=f"{type(exc).__name__}: {exc}")
+
+
+def hit_for_stall() -> PatternHit:
+    return PatternHit(STALL, "the worker produced no output for the stall limit and was killed")
+
+
+def _record_infra(rules: RuleStore | None, hit: PatternHit, task_id: str, run_key: str) -> None:
+    """An infra event (API stall) is counted in the rules file but is never a rule or a code lesson."""
+    if rules is not None:
+        rules.record(hit, task_id=task_id, run_id=run_key)
 
 
 def _changed(before: dict[str, bytes], after: dict[str, bytes], files: tuple[str, ...]) -> bool:

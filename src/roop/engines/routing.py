@@ -96,6 +96,7 @@ def build_routed_engine(
     timeout_seconds: float,
     binary: str | None = None,
     runner: object | None = None,
+    stall_seconds: float | None = None,
 ) -> AiderEngine:
     if spec.is_local:
         model: str = spec.name
@@ -126,6 +127,7 @@ def build_routed_engine(
             "LITELLM_NUM_RETRIES": "0",
         },
         usage_lookup=lookup,
+        stall_seconds=stall_seconds,
     )
 
 
