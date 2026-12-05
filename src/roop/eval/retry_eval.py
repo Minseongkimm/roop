@@ -14,6 +14,7 @@ from roop.engines.base import CodingEngine
 from roop.engines.lessons import LessonStore
 from roop.engines.retry_loop import (
     MAX_LOCAL_ATTEMPTS,
+    MAX_NEW_FILE_LINES,
     MAX_RETRY_DIFF_LINES,
     MAX_SECONDS_PER_RETRY_TASK,
     AttemptRecord,
@@ -104,6 +105,7 @@ def run_retry_eval(
     sleeper: Callable[[float], None] | None = None,
     lessons_path: Path | None = None,
     max_diff_lines: int = MAX_RETRY_DIFF_LINES,
+    max_new_file_lines: int = MAX_NEW_FILE_LINES,
 ) -> list[dict[str, object]]:
     """Resumable: tasks already in results.jsonl are skipped.
 
@@ -113,6 +115,7 @@ def run_retry_eval(
     each task, so calls that cost money but logged 0 still count.
     ``lessons_path`` turns on the persistent lessons store (read into prompts, written
     after failures and fixes). ``max_diff_lines`` is the retry diff-size guard.
+    ``max_new_file_lines`` caps newly created editable files.
     """
     workspace.mkdir(parents=True, exist_ok=True)
     results_path: Path = workspace / "results.jsonl"
@@ -160,6 +163,7 @@ def run_retry_eval(
             max_seconds=max_seconds,
             checks=_checks_for(task) if verify else None,
             max_diff_lines=max_diff_lines,
+            max_new_file_lines=max_new_file_lines,
             lessons=store,
             task_id=task.id,
             on_attempt=(lambda record, tid=task.id: on_attempt(tid, record)) if on_attempt else None,

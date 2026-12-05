@@ -118,9 +118,9 @@ def targeted_feedback(
     editable: tuple[str, ...],
     *,
     max_tests: int = 3,
-    max_chars: int = 2600,
+    max_chars: int = 4500,
 ) -> str:
-    """Failing test source + traceback tail + functions to change. Empty if nothing parses."""
+    """Failing test source + traceback tail + actual values + input files + functions to change."""
     blocks: dict[str, str] = failure_blocks(output)
     parts: list[str] = []
     for name, block in list(blocks.items())[:max_tests]:
@@ -137,6 +137,14 @@ def targeted_feedback(
     if functions:
         parts.append("Functions on the failing path: " + ", ".join(functions))
     text: str = "\n".join(parts).strip()
+    try:
+        from roop.engines.observe import observe_failures
+
+        extra: str = observe_failures(output, workdir, editable)
+    except Exception:
+        extra = ""
+    if extra:
+        text = f"{text}\n\n{extra}".strip() if text else extra
     return text if len(text) <= max_chars else text[:max_chars] + "\n...[truncated]"
 
 

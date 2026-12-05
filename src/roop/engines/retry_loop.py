@@ -43,6 +43,8 @@ TEST_TIMEOUT_SECONDS: float = 60.0
 # A retry that starts from a nearly-working tree should be a small fix. More changed
 # lines than this (added + removed) is a rewrite: discard it and ask once for less.
 MAX_RETRY_DIFF_LINES: int = 80
+# A newly created editable file over this many lines is treated like a rewrite.
+MAX_NEW_FILE_LINES: int = 200
 # Failure kinds where the code ran and a test disagreed: safe to continue from that tree.
 _RAN_KINDS: frozenset[str] = frozenset({"assertion", "exception"})
 _EXCERPT_CHARS: int = 1800
@@ -298,6 +300,8 @@ def build_retry_prompt(
     it defaults to the last attempt.
     """
     if not history:
+        if smaller_note:
+            return base_prompt.rstrip() + "\n\n" + smaller_note
         return base_prompt
     last: AttemptRecord = focus or history[-1]
     on_disk_is_last: bool = last is history[-1]
@@ -390,16 +394,18 @@ def run_retry_loop(
     checks: object | None = None,
     on_attempt: Callable[[AttemptRecord], None] | None = None,
     max_diff_lines: int = MAX_RETRY_DIFF_LINES,
+    max_new_file_lines: int = MAX_NEW_FILE_LINES,
     lessons: LessonStore | None = None,
     task_id: str = "",
 ) -> RetryResult:
     """Run local attempts with failure-aware prompts, then optional escalation.
 
     Each retry starts from the best attempt so far (most tests passing, code ran).
-    A retry from such a tree that changes more than ``max_diff_lines`` lines is
-    discarded once and redone with a "smaller change" note (0 disables the guard).
-    With ``lessons`` and ``task_id``, earlier lessons go into the prompt and new
-    failures and fixes are written back.
+    A retry that changes more than ``max_diff_lines`` lines versus the tree it
+    started from is discarded once and redone smaller (0 disables the guard).
+    A newly created editable file over ``max_new_file_lines`` is treated the same
+    (0 disables). With ``lessons`` and ``task_id``, earlier lessons go into the
+    prompt and new failures and fixes are written back.
     """
     now: Callable[[], float] = clock or time.monotonic
     grade: Callable[[Path, str], TestRun] = grader or run_test_command
@@ -474,25 +480,39 @@ def run_retry_loop(
         size: int = diff_line_count(before, after, editable_files)
         rejected: int = 0
         oversize_final: bool = False
-        if max_diff_lines > 0 and not fresh and best is not None and size > max_diff_lines:
+        too_big: str = _size_problem(
+            before,
+            after,
+            editable_files,
+            size,
+            max_diff_lines=max_diff_lines,
+            max_new_file_lines=max_new_file_lines,
+            is_retry=bool(history),
+        )
+        if too_big:
             rejected = size
             restore_tree(workdir, before)
             if now() - started < max_seconds:
-                note: str = (
-                    f"Your last edit changed {size} lines (limit {max_diff_lines}) and was discarded as a "
-                    "rewrite. Make the smallest edit that fixes the failing assertion."
-                )
-                second, touched, locked, after = edit(note)
+                second, touched, locked, after = edit(too_big)
                 generation = _merge_generations(generation, second)
                 size = diff_line_count(before, after, editable_files)
-            if size > max_diff_lines:
+                too_big = _size_problem(
+                    before,
+                    after,
+                    editable_files,
+                    size,
+                    max_diff_lines=max_diff_lines,
+                    max_new_file_lines=max_new_file_lines,
+                    is_retry=bool(history),
+                )
+            if too_big:
                 oversize_final = True
                 restore_tree(workdir, before)
                 touched, locked, after = dict(before), (), dict(before)
                 generation = replace(
                     generation,
                     format_ok=False,
-                    format_error=f"edit changed {size} lines (limit {max_diff_lines}); discarded",
+                    format_error=too_big.split(".")[0] + "; discarded",
                 )
         files_changed: bool = _changed(before, after, editable_files)
         unchanged_edit: bool = not oversize_final and _is_unchanged_edit(generation, files_changed=files_changed)
@@ -646,6 +666,50 @@ def _revert_paths(workdir: Path, baseline: dict[str, bytes], paths: tuple[str, .
             target.write_bytes(baseline[relative])
         elif target.is_file():
             target.unlink()
+
+
+
+def _new_file_line_counts(
+    before: dict[str, bytes], after: dict[str, bytes], files: tuple[str, ...]
+) -> list[tuple[str, int]]:
+    """Editable files that did not exist (or were empty) before this edit, with their line counts."""
+    found: list[tuple[str, int]] = []
+    for relative in files:
+        old: bytes = before.get(relative, b"")
+        new: bytes = after.get(relative, b"")
+        if old or not new or old == new:
+            continue
+        found.append((relative, len(new.decode("utf-8", "replace").splitlines())))
+    return found
+
+
+def _size_problem(
+    before: dict[str, bytes],
+    after: dict[str, bytes],
+    files: tuple[str, ...],
+    size: int,
+    *,
+    max_diff_lines: int,
+    max_new_file_lines: int,
+    is_retry: bool,
+) -> str:
+    """A short 'discarded, try smaller' note, or empty if the edit is within caps."""
+    if is_retry and max_diff_lines > 0 and size > max_diff_lines:
+        return (
+            f"Your last edit changed {size} lines (limit {max_diff_lines}) and was discarded as a "
+            "rewrite. Make the smallest edit that fixes the failing assertion."
+        )
+    if max_new_file_lines > 0:
+        huge: list[tuple[str, int]] = [
+            (name, lines) for name, lines in _new_file_line_counts(before, after, files) if lines > max_new_file_lines
+        ]
+        if huge:
+            shown: str = ", ".join(f"{name} ({lines} lines)" for name, lines in huge)
+            return (
+                f"Your last edit created {shown} over the {max_new_file_lines}-line new-file limit "
+                "and was discarded. Keep new files small and focused."
+            )
+    return ""
 
 
 def _merge_generations(first: EngineGeneration, second: EngineGeneration) -> EngineGeneration:

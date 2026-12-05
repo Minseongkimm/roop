@@ -210,3 +210,101 @@ def test_eval_and_night_cli_keep_lessons_on_unless_disabled() -> None:
         assert "--no-lessons" in result.output
         assert "--lessons-path" in result.output
 
+
+IMP_CMD = "python3 -m unittest discover -s tests -p test_imp.py -v"
+IMP_TEST = (
+    "import unittest\n"
+    "from pathlib import Path\n"
+    "from src.imp import load\n"
+    "class T(unittest.TestCase):\n"
+    "    def test_load(self):\n"
+    "        path = Path('data.csv')\n"
+    "        path.write_text('id,name\\n1,ada\\n2,skip\\n', encoding='utf-8')\n"
+    "        result = load(path)\n"
+    "        self.assertEqual(result['ok'], 2)\n"
+)
+IMP_BAD = (
+    "def load(path):\n"
+    "    return {'ok': 0, 'errors': [{'line': 2, 'reason': 'skip flag'}]}\n"
+)
+IMP_GOOD = "def load(path):\n    return {'ok': 2, 'errors': []}\n"
+IMP_HUGE = "def load(path):\n    x = 0\n" + "    x += 1\n" * 40 + "    return {'ok': 2, 'errors': []}\n"
+
+
+class FileScripted:
+    name = "scripted"
+
+    def __init__(self, relative: str, outputs: list[str]) -> None:
+        self.relative = relative
+        self.outputs = list(outputs)
+        self.prompts: list[str] = []
+        self.seen: list[str] = []
+
+    def generate(self, request: EngineRequest) -> EngineGeneration:
+        target = request.workdir / self.relative
+        self.prompts.append(request.prompt)
+        self.seen.append(target.read_text() if target.exists() else "")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(self.outputs.pop(0))
+        return EngineGeneration(format_ok=True, input_tokens=10, cost_usd=0.01)
+
+
+def _imp(tmp_path: Path) -> Path:
+    (tmp_path / "tests").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "src").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "src" / "__init__.py").write_text("")
+    (tmp_path / "tests" / "test_imp.py").write_text(IMP_TEST)
+    return tmp_path
+
+
+def test_assertion_feedback_includes_actual_result_and_input_file(tmp_path: Path) -> None:
+    engine = FileScripted("src/imp.py", [IMP_BAD, IMP_GOOD])
+    result = run_retry_loop(
+        engine,
+        prompt="SPEC: load a csv and count ok rows.",
+        editable_files=("src/imp.py",),
+        test_command=IMP_CMD,
+        workdir=_imp(tmp_path),
+    )
+    assert result.local_eventual
+    retry = engine.prompts[1]
+    assert "skip flag" in retry  # the actual errors list, not just 0 != 2
+    assert "'ok': 0" in retry or '"ok": 0' in retry
+    assert "data.csv" in retry
+    assert "1,ada" in retry and "2,skip" in retry
+
+
+def test_oversize_retry_is_rejected_even_without_a_running_best(tmp_path: Path) -> None:
+    # First attempt does not import, so there is no "best running" tree to protect.
+    missing = "def other():\n    return 1\n"
+    engine = FileScripted("src/imp.py", [missing, IMP_HUGE, IMP_GOOD])
+    result = run_retry_loop(
+        engine,
+        prompt="SPEC: load a csv.",
+        editable_files=("src/imp.py",),
+        test_command=IMP_CMD,
+        workdir=_imp(tmp_path),
+        max_diff_lines=6,
+    )
+    assert result.local_eventual and result.attempts_used == 2
+    assert "discarded as a rewrite" in engine.prompts[2]
+    assert result.attempts[1].oversize_rejected > 6
+    assert engine.seen[2] == missing  # huge rewrite was reverted before the redo
+
+
+def test_new_file_over_the_line_cap_is_redone(tmp_path: Path) -> None:
+    engine = FileScripted("src/imp.py", [IMP_HUGE, IMP_GOOD])
+    result = run_retry_loop(
+        engine,
+        prompt="SPEC: load a csv.",
+        editable_files=("src/imp.py",),
+        test_command=IMP_CMD,
+        workdir=_imp(tmp_path),
+        max_new_file_lines=20,
+        max_diff_lines=0,
+    )
+    assert result.local_eventual and result.attempts_used == 1
+    assert "new-file limit" in engine.prompts[1]
+    assert result.attempts[0].oversize_rejected > 0
+    assert (tmp_path / "src" / "imp.py").read_text() == IMP_GOOD
+

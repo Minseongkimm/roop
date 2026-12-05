@@ -614,6 +614,11 @@ def eval_retry_command(
     max_diff_lines: int = typer.Option(
         80, "--max-diff-lines", help="Discard a retry that changes more lines than this (0 = off)"
     ),
+    max_new_file_lines: int = typer.Option(
+        200,
+        "--max-new-file-lines",
+        help="Discard a newly created editable file over this many lines (0 = off)",
+    ),
 ) -> None:
     """Failure-aware retry loop (Aider + local model), optional API escalation."""
     from roop.engines.aider_engine import AiderEngine
@@ -654,6 +659,7 @@ def eval_retry_command(
         on_attempt=on_attempt,
         lessons_path=None if no_lessons else (lessons_path or default_lessons_path()),
         max_diff_lines=max_diff_lines,
+        max_new_file_lines=max_new_file_lines,
     )
     typer.echo((project / "summary.txt").read_text(encoding="utf-8").rstrip())
     typer.echo(f"tasks={len(rows)} workspace={project}")
@@ -719,6 +725,11 @@ def eval_overnight_command(
     no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
     max_diff_lines: int = typer.Option(
         80, "--max-diff-lines", help="Discard a retry that changes more lines than this (0 = off)"
+    ),
+    max_new_file_lines: int = typer.Option(
+        200,
+        "--max-new-file-lines",
+        help="Discard a newly created editable file over this many lines (0 = off)",
     ),
     no_fallback: bool = typer.Option(False, "--no-fallback", help="All attempts use the base model"),
 ) -> None:
@@ -801,6 +812,7 @@ def eval_overnight_command(
         spend_snapshot=_overnight_spend_snapshot(base_url, fallback_base_url, base_key_env, fallback_key_env),
         lessons_path=None if no_lessons else (lessons_path or default_lessons_path()),
         max_diff_lines=max_diff_lines,
+        max_new_file_lines=max_new_file_lines,
     )
     typer.echo((project / "summary.txt").read_text(encoding="utf-8").rstrip())
     typer.echo(f"tasks={len(rows)} workspace={project}")
