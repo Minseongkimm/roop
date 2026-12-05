@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 
 from roop.engines.routing import billed_usd, read_spend, settle_spend
 
 from roop.engines.base import CodingEngine
+from roop.engines.lessons import LessonStore
 from roop.engines.retry_loop import (
     MAX_LOCAL_ATTEMPTS,
+    MAX_RETRY_DIFF_LINES,
     MAX_SECONDS_PER_RETRY_TASK,
     AttemptRecord,
     RetryResult,
@@ -42,7 +45,7 @@ def result_row(engine_name: str, task: EvalTask, outcome: RetryResult) -> dict[s
         "regression_rate": outcome.regression_rate,
         "human_intervention": outcome.human_intervention,
         "attempts": [
-            {key: value for key, value in asdict(item).items() if key != "excerpt"}
+            {key: value for key, value in asdict(item).items() if key not in {"excerpt", "targeted"}}
             for item in outcome.attempts
         ],
     }
@@ -99,6 +102,8 @@ def run_retry_eval(
     on_attempt: Callable[[str, AttemptRecord], None] | None = None,
     spend_snapshot: Callable[[], float | None] | None = None,
     sleeper: Callable[[float], None] | None = None,
+    lessons_path: Path | None = None,
+    max_diff_lines: int = MAX_RETRY_DIFF_LINES,
 ) -> list[dict[str, object]]:
     """Resumable: tasks already in results.jsonl are skipped.
 
@@ -106,6 +111,8 @@ def run_retry_eval(
     crossed the cap still finishes, and its ``stop_reason`` stays its own.
     With ``spend_snapshot``, the cap also checks OpenRouter's billed total before
     each task, so calls that cost money but logged 0 still count.
+    ``lessons_path`` turns on the persistent lessons store (read into prompts, written
+    after failures and fixes). ``max_diff_lines`` is the retry diff-size guard.
     """
     workspace.mkdir(parents=True, exist_ok=True)
     results_path: Path = workspace / "results.jsonl"
@@ -119,6 +126,8 @@ def run_retry_eval(
     run_stop: str = ""
     state_path: Path = workspace / "run_state.json"
     previous_state: dict[str, object] = _load_state(state_path)
+    started_at: str = str(previous_state.get("started_at") or _now_iso())
+    store: LessonStore | None = LessonStore(lessons_path) if lessons_path else None
     usage_before: float | None = _as_float(previous_state.get("usage_before"))
     if usage_before is None and spend_snapshot is not None:
         usage_before = read_spend(spend_snapshot)
@@ -150,6 +159,9 @@ def run_retry_eval(
             prelude_attempts=prelude_attempts,
             max_seconds=max_seconds,
             checks=_checks_for(task) if verify else None,
+            max_diff_lines=max_diff_lines,
+            lessons=store,
+            task_id=task.id,
             on_attempt=(lambda record, tid=task.id: on_attempt(tid, record)) if on_attempt else None,
         )
         row: dict[str, object] = result_row(engine.name, task, outcome)
@@ -183,6 +195,8 @@ def run_retry_eval(
                 "cost_source": "openrouter_key" if billed is not None else "task_sum",
                 "skipped": skipped,
                 "max_cost_usd": max_cost_usd,
+                "started_at": started_at,
+                "lessons_path": str(lessons_path) if lessons_path else None,
             }
         )
         + "\n",
@@ -198,6 +212,10 @@ def run_retry_eval(
         )
     (workspace / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return ordered
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
 def _checks_for(task: EvalTask):

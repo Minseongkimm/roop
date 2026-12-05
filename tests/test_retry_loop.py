@@ -145,13 +145,22 @@ def test_retry_prompt_has_spec_failure_and_log(tmp_path: Path) -> None:
     assert engine.seen_files[1] == WRONG
 
 
-def test_same_failure_twice_resets_and_asks_for_new_approach(tmp_path: Path) -> None:
-    engine = ScriptedEngine([WRONG, WRONG, GOOD])
+def test_same_unrunnable_failure_twice_resets_and_asks_for_new_approach(tmp_path: Path) -> None:
+    broken = "def add(a, b)\n    return a + b\n"  # syntax error: nothing ran, nothing to build on
+    engine = ScriptedEngine([broken, broken, GOOD])
     result = _run(tmp_path, engine)
     assert result.attempts_used == 3 and result.local_eventual
     assert "different implementation strategy" in engine.prompts[2]
     assert engine.seen_files[2] == ""  # fresh tree, previous code discarded
     assert result.attempts[2].fresh_start
+
+
+def test_same_assertion_twice_keeps_the_code_and_points_at_the_test(tmp_path: Path) -> None:
+    engine = ScriptedEngine([WRONG, WRONG, GOOD])
+    result = _run(tmp_path, engine)
+    assert result.attempts_used == 3 and result.local_eventual
+    assert "same test failed again" in engine.prompts[2]
+    assert engine.seen_files[2] == WRONG  # still repairing, not starting over
 
 
 def test_three_local_failures_without_escalation(tmp_path: Path) -> None:

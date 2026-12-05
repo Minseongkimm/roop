@@ -20,16 +20,31 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from roop.engines.base import CodingEngine, EngineGeneration, EngineRequest
+from roop.engines.feedback import (
+    count_passed,
+    diff_line_count,
+    failing_line,
+    failure_blocks,
+    failure_cause,
+    short_diff,
+    targeted_feedback,
+)
 from roop.engines.harness import changed_locked_paths, restore_tree, snapshot_tree
+from roop.engines.lessons import LessonStore
 
 MAX_LOCAL_ATTEMPTS: int = 3
 RETRY_TEMPERATURES: tuple[float, ...] = (0.0, 0.2, 0.4)
 MAX_SECONDS_PER_RETRY_TASK: float = 900.0
 TEST_TIMEOUT_SECONDS: float = 60.0
+# A retry that starts from a nearly-working tree should be a small fix. More changed
+# lines than this (added + removed) is a rewrite: discard it and ask once for less.
+MAX_RETRY_DIFF_LINES: int = 80
+# Failure kinds where the code ran and a test disagreed: safe to continue from that tree.
+_RAN_KINDS: frozenset[str] = frozenset({"assertion", "exception"})
 _EXCERPT_CHARS: int = 1800
 
 # kind -> (guessed cause, what the next prompt asks for)
@@ -78,6 +93,11 @@ FAILURE_GUIDE: dict[str, tuple[str, str]] = {
     ),
 }
 
+TARGETED_RULE: str = (
+    "Change only the function(s) involved in the failing test (named above) and the smallest "
+    "helper they need. Do not rewrite the file or touch other functions; leave all other code unchanged."
+)
+
 EXCEPTION_CONTRACT: str = (
     "bool is not an int: bool is a subclass of int, so reject bool when the spec "
     "requires an int. Raise only the exception types named in the spec."
@@ -124,6 +144,12 @@ class AttemptRecord:
     cache_cost_usd: float = 0.0
     cost_usd: float = 0.0
     regression: bool = False
+    tests_passed: int = -1  # -1 = tests did not run (format, timeout, scope)
+    diff_lines: int = 0  # added + removed lines vs the tree this attempt started from
+    oversize_rejected: int = 0  # size of a discarded oversize first try, 0 if none
+    from_best: bool = False  # started from the best earlier attempt, not the last one
+    detail: str = ""  # the assertion/exception message of the first failing test
+    targeted: str = ""  # failing test source + traceback tail + functions involved
 
     def signature(self) -> tuple[str, tuple[str, ...]]:
         return (self.kind, self.failing_tests)
@@ -263,11 +289,18 @@ def build_retry_prompt(
     *,
     fresh_start: bool,
     escalation: bool = False,
+    focus: AttemptRecord | None = None,
+    smaller_note: str = "",
 ) -> str:
-    """First attempt: the spec. Later attempts: spec + failure + attempt log + strategy."""
+    """First attempt: the spec. Later attempts: spec + failure + attempt log + strategy.
+
+    ``focus`` is the attempt whose files are on disk now (the best one so far);
+    it defaults to the last attempt.
+    """
     if not history:
         return base_prompt
-    last: AttemptRecord = history[-1]
+    last: AttemptRecord = focus or history[-1]
+    on_disk_is_last: bool = last is history[-1]
     _, instruction = FAILURE_GUIDE.get(last.kind, FAILURE_GUIDE["other"])
     log_lines: list[str] = []
     for item in history:
@@ -292,6 +325,10 @@ def build_retry_prompt(
     deltas: str = expected_vs_actual(last.excerpt or "")
     if last.kind == "assertion" and deltas:
         sections += ["", "Expected vs actual:", deltas]
+    if last.targeted:
+        sections += ["", "Targeted feedback:", last.targeted, "", TARGETED_RULE]
+    if smaller_note:
+        sections += ["", smaller_note]
     if last.unchanged_edit:
         sections += [
             "",
@@ -306,13 +343,25 @@ def build_retry_prompt(
             "Do NOT reproduce the approach from the log above; it failed the same way more than once. "
             "Re-read the spec and use a different implementation strategy.",
         ]
+    elif repeated and last.targeted:
+        sections += [
+            "",
+            "The same test failed again. The earlier fix did not address it: re-read the failing "
+            "test source above and the spec rule behind that exact assertion, then fix only that.",
+        ]
     elif repeated:
         sections += [
             "",
             "The same failure happened twice. Try a different approach instead of a small tweak.",
         ]
-    else:
+    elif on_disk_is_last:
         sections += ["", "The current file content is your previous attempt. Fix it."]
+    if not on_disk_is_last and not fresh_start:
+        sections += [
+            "",
+            f"The current file content is attempt {last.index + 1}, the best so far "
+            f"({last.tests_passed} tests passing). Later attempts were discarded. Fix that code.",
+        ]
     if escalation:
         sections += [
             "",
@@ -340,14 +389,29 @@ def run_retry_loop(
     grader: Callable[[Path, str], TestRun] | None = None,
     checks: object | None = None,
     on_attempt: Callable[[AttemptRecord], None] | None = None,
+    max_diff_lines: int = MAX_RETRY_DIFF_LINES,
+    lessons: LessonStore | None = None,
+    task_id: str = "",
 ) -> RetryResult:
-    """Run local attempts with failure-aware prompts, then optional escalation."""
+    """Run local attempts with failure-aware prompts, then optional escalation.
+
+    Each retry starts from the best attempt so far (most tests passing, code ran).
+    A retry from such a tree that changes more than ``max_diff_lines`` lines is
+    discarded once and redone with a "smaller change" note (0 disables the guard).
+    With ``lessons`` and ``task_id``, earlier lessons go into the prompt and new
+    failures and fixes are written back.
+    """
     now: Callable[[], float] = clock or time.monotonic
     grade: Callable[[Path, str], TestRun] = grader or run_test_command
     started: float = now()
     baseline: dict[str, bytes] = snapshot_tree(workdir)
     allowed: frozenset[str] = frozenset(path.replace("\\", "/").lstrip("./") for path in editable_files)
     history: list[AttemptRecord] = []
+    snapshots: list[dict[str, bytes]] = []  # full tree after each attempt, same index as history
+    if lessons is not None and task_id:
+        known: str = lessons.relevant(task_id, editable_files)
+        if known:
+            prompt = f"{prompt.rstrip()}\n\nLessons from earlier runs on this code (do not repeat these):\n{known}"
     stop_reason: str = "exhausted"
     local_attempts: int = 0
     escalated: bool = False
@@ -368,34 +432,70 @@ def run_retry_loop(
         elif now() - started >= max_seconds:
             stop_reason = "time_cap"
             break
+        best: int | None = _best_index(history, snapshots, baseline, editable_files)
         repeated: bool = len(history) >= 2 and history[-1].signature() == history[-2].signature()
-        fresh: bool = is_escalation or repeated
+        # A repeat only forces a clean start when no attempt got far enough to build on.
+        fresh: bool = is_escalation or (repeated and best is None)
         if fresh or not history:
             restore_tree(workdir, baseline)
-        request_prompt: str = build_retry_prompt(
-            prompt, history, fresh_start=fresh and bool(history), escalation=is_escalation
-        )
+        elif best is not None:
+            restore_tree(workdir, snapshots[best])
+        focus: AttemptRecord | None = history[best] if best is not None and not fresh else None
         temperature: float = 0.0 if is_escalation else temperatures[min(step, len(temperatures) - 1)]
         before: dict[str, bytes] = snapshot_tree(workdir)
         attempt_started: float = now()
-        request: EngineRequest = EngineRequest(
-            prompt=request_prompt,
-            editable_files=editable_files,
-            test_command=test_command,
-            workdir=workdir,
-            temperature=temperature,
-        )
-        try:
-            generation: EngineGeneration = current.generate(request)
-        except Exception as exc:  # engine crash = format failure, keep going
-            generation = EngineGeneration(format_ok=False, format_error=f"{type(exc).__name__}: {exc}")
-        touched: dict[str, bytes] = snapshot_tree(workdir)
-        locked: tuple[str, ...] = changed_locked_paths(workdir, baseline, allowed)
-        if locked:
-            _revert_paths(workdir, baseline, locked)
-        after: dict[str, bytes] = snapshot_tree(workdir)
+
+        def edit(note: str = "") -> tuple[EngineGeneration, dict[str, bytes], tuple[str, ...], dict[str, bytes]]:
+            request: EngineRequest = EngineRequest(
+                prompt=build_retry_prompt(
+                    prompt,
+                    history,
+                    fresh_start=fresh and bool(history),
+                    escalation=is_escalation,
+                    focus=focus,
+                    smaller_note=note,
+                ),
+                editable_files=editable_files,
+                test_command=test_command,
+                workdir=workdir,
+                temperature=temperature,
+            )
+            try:
+                made: EngineGeneration = current.generate(request)
+            except Exception as exc:  # engine crash = format failure, keep going
+                made = EngineGeneration(format_ok=False, format_error=f"{type(exc).__name__}: {exc}")
+            seen: dict[str, bytes] = snapshot_tree(workdir)
+            gone: tuple[str, ...] = changed_locked_paths(workdir, baseline, allowed)
+            if gone:
+                _revert_paths(workdir, baseline, gone)
+            return made, seen, gone, snapshot_tree(workdir)
+
+        generation, touched, locked, after = edit()
+        size: int = diff_line_count(before, after, editable_files)
+        rejected: int = 0
+        oversize_final: bool = False
+        if max_diff_lines > 0 and not fresh and best is not None and size > max_diff_lines:
+            rejected = size
+            restore_tree(workdir, before)
+            if now() - started < max_seconds:
+                note: str = (
+                    f"Your last edit changed {size} lines (limit {max_diff_lines}) and was discarded as a "
+                    "rewrite. Make the smallest edit that fixes the failing assertion."
+                )
+                second, touched, locked, after = edit(note)
+                generation = _merge_generations(generation, second)
+                size = diff_line_count(before, after, editable_files)
+            if size > max_diff_lines:
+                oversize_final = True
+                restore_tree(workdir, before)
+                touched, locked, after = dict(before), (), dict(before)
+                generation = replace(
+                    generation,
+                    format_ok=False,
+                    format_error=f"edit changed {size} lines (limit {max_diff_lines}); discarded",
+                )
         files_changed: bool = _changed(before, after, editable_files)
-        unchanged_edit: bool = _is_unchanged_edit(generation, files_changed=files_changed)
+        unchanged_edit: bool = not oversize_final and _is_unchanged_edit(generation, files_changed=files_changed)
         if not generation.format_ok and generation.format_error == "timeout" and not files_changed:
             test: TestRun = TestRun(
                 passed=False,
@@ -431,6 +531,9 @@ def run_retry_loop(
                 previous = _previous_real_failure(history)
                 if previous:
                     test = TestRun(passed=False, output=previous, timed_out=test.timed_out, kind=kind)
+        graded: bool = kind in _RAN_KINDS or kind in {"other", ""}
+        blocks: dict[str, str] = {} if test.passed else failure_blocks(test.output)
+        first_block: str = next(iter(blocks.values()), "")
         record: AttemptRecord = AttemptRecord(
             index=len(history),
             engine=getattr(current, "name", "engine"),
@@ -453,8 +556,23 @@ def run_retry_loop(
             cache_cost_usd=generation.cache_cost_usd,
             cost_usd=generation.cost_usd,
             regression=test.regression,
+            tests_passed=count_passed(test.output, passed=test.passed) if graded else -1,
+            diff_lines=size,
+            oversize_rejected=rejected,
+            from_best=focus is not None and focus is not history[-1],
+            detail="" if test.passed else failure_cause(first_block),
+            targeted=(
+                targeted_feedback(test.output, workdir, editable_files)
+                if kind in _RAN_KINDS or kind == "other"
+                else ""
+            ),
         )
         history.append(record)
+        snapshots.append(after)
+        if lessons is not None and task_id:
+            _write_lessons(
+                lessons, task_id, editable_files, record, blocks, workdir, history[:-1], before, after
+            )
         if on_attempt is not None:
             on_attempt(record)
         if is_escalation:
@@ -528,3 +646,67 @@ def _revert_paths(workdir: Path, baseline: dict[str, bytes], paths: tuple[str, .
             target.write_bytes(baseline[relative])
         elif target.is_file():
             target.unlink()
+
+
+def _merge_generations(first: EngineGeneration, second: EngineGeneration) -> EngineGeneration:
+    """The redo's result, with both calls' tokens and cost counted."""
+    return replace(
+        second,
+        input_tokens=first.input_tokens + second.input_tokens,
+        output_tokens=first.output_tokens + second.output_tokens,
+        cached_tokens=first.cached_tokens + second.cached_tokens,
+        provider_cost_usd=first.provider_cost_usd + second.provider_cost_usd,
+        cache_cost_usd=first.cache_cost_usd + second.cache_cost_usd,
+        cost_usd=first.cost_usd + second.cost_usd,
+    )
+
+
+def _best_index(
+    history: list[AttemptRecord],
+    snapshots: list[dict[str, bytes]],
+    baseline: dict[str, bytes],
+    files: tuple[str, ...],
+) -> int | None:
+    """Attempt to continue from: most tests passing among attempts whose code ran.
+
+    Ties go to the smaller change from the original files, so a rewrite does not win."""
+    ranked: list[tuple[int, int, int]] = []
+    for item, tree in zip(history, snapshots):
+        if item.kind in _RAN_KINDS and item.tests_passed >= 0:
+            ranked.append((item.tests_passed, -diff_line_count(baseline, tree, files), item.index))
+    if not ranked:
+        return None
+    return max(ranked)[2]
+
+
+def _write_lessons(
+    store: LessonStore,
+    task_id: str,
+    files: tuple[str, ...],
+    record: AttemptRecord,
+    blocks: dict[str, str],
+    workdir: Path,
+    earlier: list[AttemptRecord],
+    before: dict[str, bytes],
+    after: dict[str, bytes],
+) -> None:
+    """Failed attempt: remember each failing test. Passing retry: remember what fixed it."""
+    if record.passed:
+        failed_before: set[str] = {name for item in earlier for name in item.failing_tests}
+        if failed_before:
+            diff: str = short_diff(before, after, files)
+            kind: str = next((item.kind for item in reversed(earlier) if item.kind), "assertion")
+            for name in sorted(failed_before):
+                store.record_fix(
+                    task_id=task_id, test=name, kind=kind, files=files, diff=diff, attempt=record.index + 1
+                )
+        return
+    for name, block in blocks.items():
+        store.record_failure(
+            task_id=task_id,
+            test=name,
+            kind=record.kind,
+            files=files,
+            cause=failure_cause(block),
+            line=failing_line(block, workdir, files),
+        )

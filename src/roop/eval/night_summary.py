@@ -8,7 +8,12 @@ from pathlib import Path
 SUMMARY_PATH: Path = Path.home() / "roop-runs" / "overnight-summary.txt"
 
 
-def render_night_summary(rows: list[dict[str, object]], *, cost_usd: float | None = None) -> str:
+def render_night_summary(
+    rows: list[dict[str, object]],
+    *,
+    cost_usd: float | None = None,
+    lessons: list[dict[str, object]] | None = None,
+) -> str:
     count: int = len(rows)
     first: int = sum(1 for row in rows if row.get("first_pass"))
     eventual: int = sum(1 for row in rows if row.get("eventual"))
@@ -38,12 +43,23 @@ def render_night_summary(rows: list[dict[str, object]], *, cost_usd: float | Non
         lines.append("")
         lines.append("Failed:")
         lines.extend(f"- {item}" for item in failed)
+    if lessons:
+        lines.append("")
+        lines.append(f"Lessons added tonight ({len(lessons)}):")
+        for row in lessons[:10]:
+            first: str = str(row.get("lesson") or "").splitlines()[0] if row.get("lesson") else ""
+            lines.append(f"- [{row.get('status')}] {row.get('task_id')}: {_clip(first)}")
+        if len(lessons) > 10:
+            lines.append(f"- ... and {len(lessons) - 10} more")
     return "\n".join(lines) + "\n"
 
 
 def write_night_summary(results_path: Path, output_path: Path = SUMMARY_PATH) -> Path:
     rows: list[dict[str, object]] = load_result_rows(results_path)
-    text: str = render_night_summary(rows, cost_usd=load_run_cost(results_path.parent / "run_state.json"))
+    state_path: Path = results_path.parent / "run_state.json"
+    text: str = render_night_summary(
+        rows, cost_usd=load_run_cost(state_path), lessons=load_new_lessons(state_path)
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(text, encoding="utf-8")
     markdown_path: Path = output_path.with_suffix(".md")
@@ -66,6 +82,21 @@ def load_run_cost(run_state_path: Path) -> float | None:
     if isinstance(billed, bool) or not isinstance(billed, (int, float)):
         return None
     return float(billed)
+
+
+def load_new_lessons(run_state_path: Path) -> list[dict[str, object]]:
+    """Lessons first written during this run, per run_state.json (empty if none or unknown)."""
+    from roop.engines.lessons import LessonStore
+
+    if not run_state_path.is_file():
+        return []
+    try:
+        payload: object = json.loads(run_state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(payload, dict) or not payload.get("lessons_path") or not payload.get("started_at"):
+        return []
+    return LessonStore(Path(str(payload["lessons_path"]))).added_since(str(payload["started_at"]))
 
 
 def load_result_rows(results_path: Path) -> list[dict[str, object]]:
@@ -151,8 +182,11 @@ def _short_reason(row: dict[str, object]) -> str:
                 continue
             tests: object = attempt.get("failing_tests")
             cause: str = str(attempt.get("cause") or "").strip()
+            detail: str = str(attempt.get("detail") or "").strip()
             if isinstance(tests, list) and tests:
                 names: str = ", ".join(str(item) for item in tests)
+                if detail:
+                    return _clip(f"{names}: {detail}")
                 return _clip(f"{cause} ({names})" if cause else names)
             if cause:
                 return _clip(cause)

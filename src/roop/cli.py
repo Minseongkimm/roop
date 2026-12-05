@@ -589,10 +589,20 @@ def eval_retry_command(
         "--attempt-timeout",
         help="Seconds before the Aider process group is killed (default 240, 600 for several files)",
     ),
+    lessons_path: Optional[Path] = typer.Option(
+        None,
+        "--lessons-path",
+        help="Lessons file (default $ROOP_LESSONS_PATH or ~/.roop/lessons.jsonl); use --no-lessons to skip",
+    ),
+    no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
+    max_diff_lines: int = typer.Option(
+        80, "--max-diff-lines", help="Discard a retry that changes more lines than this (0 = off)"
+    ),
 ) -> None:
     """Failure-aware retry loop (Aider + local model), optional API escalation."""
     from roop.engines.aider_engine import AiderEngine
     from roop.engines.escalation import build_escalation_engine, escalation_config
+    from roop.engines.lessons import default_lessons_path
     from roop.eval.compare import load_compare_suite
     from roop.eval.retry_eval import run_retry_eval
 
@@ -626,6 +636,8 @@ def eval_retry_command(
         max_local_attempts=max_local,
         escalation_engine=escalation_engine,
         on_attempt=on_attempt,
+        lessons_path=None if no_lessons else (lessons_path or default_lessons_path()),
+        max_diff_lines=max_diff_lines,
     )
     typer.echo((project / "summary.txt").read_text(encoding="utf-8").rstrip())
     typer.echo(f"tasks={len(rows)} workspace={project}")
@@ -683,9 +695,20 @@ def eval_overnight_command(
         help="Seconds for the stronger fallback attempt. Shorter than --attempt-timeout so a hung fallback dies sooner.",
     ),
     max_cost_usd: float = typer.Option(5.0, "--max-cost-usd"),
+    lessons_path: Optional[Path] = typer.Option(
+        None,
+        "--lessons-path",
+        help="Lessons file (default $ROOP_LESSONS_PATH or ~/.roop/lessons.jsonl); use --no-lessons to skip",
+    ),
+    no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
+    max_diff_lines: int = typer.Option(
+        80, "--max-diff-lines", help="Discard a retry that changes more lines than this (0 = off)"
+    ),
+    no_fallback: bool = typer.Option(False, "--no-fallback", help="All attempts use the base model"),
 ) -> None:
     """OpenRouter base, one stronger fallback, optional free Ollama first try."""
     from roop.engines.aider_engine import AiderEngine
+    from roop.engines.lessons import default_lessons_path
     from roop.engines.routing import (
         OLLAMA_FIRST_MODEL,
         ModelSpec,
@@ -698,7 +721,11 @@ def eval_overnight_command(
 
     config = RouteConfig(
         base=ModelSpec(name=base_model, base_url=base_url, key_env=base_key_env),
-        fallback=ModelSpec(name=fallback_model, base_url=fallback_base_url, key_env=fallback_key_env),
+        fallback=(
+            None
+            if no_fallback
+            else ModelSpec(name=fallback_model, base_url=fallback_base_url, key_env=fallback_key_env)
+        ),
         max_attempts=max_attempts,
         attempt_timeout_seconds=attempt_timeout,
         max_cost_usd=max_cost_usd,
@@ -715,9 +742,14 @@ def eval_overnight_command(
     prelude = AiderEngine(model=OLLAMA_FIRST_MODEL, timeout_seconds=attempt_timeout) if ollama_n else None
     base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout)
     fallback = config.fallback
-    assert fallback is not None
-    fallback_engine = build_routed_engine(fallback, timeout_seconds=fallback_timeout) if fallback_n else None
-    route: str = f"base {base_engine.name} | fallback {fallback.name} via {fallback.base_url} (key from ${fallback.key_env})"
+    fallback_engine = (
+        build_routed_engine(fallback, timeout_seconds=fallback_timeout) if fallback and fallback_n else None
+    )
+    route: str = f"base {base_engine.name} | " + (
+        f"fallback {fallback.name} via {fallback.base_url} (key from ${fallback.key_env})"
+        if fallback
+        else "no fallback"
+    )
     if prelude is not None:
         route = f"first {prelude.name} | " + route
     typer.echo(f"route: {route}")
@@ -751,6 +783,8 @@ def eval_overnight_command(
         verify=True,
         on_attempt=on_attempt,
         spend_snapshot=_overnight_spend_snapshot(base_url, fallback_base_url, base_key_env, fallback_key_env),
+        lessons_path=None if no_lessons else (lessons_path or default_lessons_path()),
+        max_diff_lines=max_diff_lines,
     )
     typer.echo((project / "summary.txt").read_text(encoding="utf-8").rstrip())
     typer.echo(f"tasks={len(rows)} workspace={project}")
