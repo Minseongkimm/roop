@@ -147,7 +147,7 @@ def run_retry_eval(
             skipped.append(task.id)
             continue
         task_dir: Path = ensure_task_worktree(workspace, task.id)
-        install_fixture(project_root=task_dir, suite=suite)
+        install_fixture(project_root=task_dir, suite=suite, task=task)
         install_golden_tests(project_root=task_dir, suite=suite, task_ids=[task.id])
         outcome: RetryResult = run_retry_loop(
             engine,

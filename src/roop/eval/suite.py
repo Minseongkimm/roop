@@ -21,6 +21,7 @@ class EvalTask:
     golden_test: str = ""
     split: str = "practice"
     src_files: tuple[str, ...] = ()
+    fixture: str = ""  # optional per-task starting tree, relative to the manifest
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,7 @@ def load_suite(manifest_path: Path) -> EvalSuite:
                 golden_test=str(item.get("golden_test") or ""),
                 split=split,
                 src_files=src_files,
+                fixture=str(item.get("fixture") or "").strip(),
             )
         )
     return EvalSuite(
