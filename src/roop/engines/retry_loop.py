@@ -13,6 +13,7 @@ stay read-only and a test edit can never count as a pass.
 
 from __future__ import annotations
 
+import ast
 import difflib
 import os
 import re
@@ -402,9 +403,11 @@ def run_retry_loop(
 
     Each retry starts from the best attempt so far (most tests passing, code ran).
     A retry that changes more than ``max_diff_lines`` lines versus the tree it
-    started from is discarded once and redone smaller (0 disables the guard).
-    A newly created editable file over ``max_new_file_lines`` is treated the same
-    (0 disables). With ``lessons`` and ``task_id``, earlier lessons go into the
+    started from is redone once, smaller (0 disables the guard). A newly created
+    editable file over ``max_new_file_lines`` is treated the same (0 disables).
+    If the redo is still over the limit, the shorter of the two edits is kept and
+    the tests still run; the tree is never reverted to empty. With ``lessons``
+    and ``task_id``, earlier lessons go into the
     prompt and new failures and fixes are written back.
     """
     now: Callable[[], float] = clock or time.monotonic
@@ -412,6 +415,7 @@ def run_retry_loop(
     started: float = now()
     baseline: dict[str, bytes] = snapshot_tree(workdir)
     allowed: frozenset[str] = frozenset(path.replace("\\", "/").lstrip("./") for path in editable_files)
+    required: dict[str, set[str]] = _required_exports(workdir, editable_files)
     history: list[AttemptRecord] = []
     snapshots: list[dict[str, bytes]] = []  # full tree after each attempt, same index as history
     if lessons is not None and task_id:
@@ -438,7 +442,7 @@ def run_retry_loop(
         elif now() - started >= max_seconds:
             stop_reason = "time_cap"
             break
-        best: int | None = _best_index(history, snapshots, baseline, editable_files)
+        best: int | None = _best_index(history, snapshots, baseline, editable_files, required)
         repeated: bool = len(history) >= 2 and history[-1].signature() == history[-2].signature()
         # A repeat only forces a clean start when no attempt got far enough to build on.
         fresh: bool = is_escalation or (repeated and best is None)
@@ -479,7 +483,6 @@ def run_retry_loop(
         generation, touched, locked, after = edit()
         size: int = diff_line_count(before, after, editable_files)
         rejected: int = 0
-        oversize_final: bool = False
         too_big: str = _size_problem(
             before,
             after,
@@ -491,12 +494,13 @@ def run_retry_loop(
         )
         if too_big:
             rejected = size
+            first_after, first_touched, first_locked, first_size = after, touched, locked, size
             restore_tree(workdir, before)
             if now() - started < max_seconds:
                 second, touched, locked, after = edit(too_big)
                 generation = _merge_generations(generation, second)
                 size = diff_line_count(before, after, editable_files)
-                too_big = _size_problem(
+                if _size_problem(
                     before,
                     after,
                     editable_files,
@@ -504,18 +508,16 @@ def run_retry_loop(
                     max_diff_lines=max_diff_lines,
                     max_new_file_lines=max_new_file_lines,
                     is_retry=bool(history),
-                )
-            if too_big:
-                oversize_final = True
-                restore_tree(workdir, before)
-                touched, locked, after = dict(before), (), dict(before)
-                generation = replace(
-                    generation,
-                    format_ok=False,
-                    format_error=too_big.split(".")[0] + "; discarded",
-                )
+                ):
+                    # Keep the shorter edit and still run the tests. Never revert to empty.
+                    if _edit_weight(before, first_after, editable_files) <= _edit_weight(before, after, editable_files):
+                        restore_tree(workdir, first_after)
+                        after, touched, locked, size = first_after, first_touched, first_locked, first_size
+            else:
+                restore_tree(workdir, first_after)
+                after, touched, locked, size = first_after, first_touched, first_locked, first_size
         files_changed: bool = _changed(before, after, editable_files)
-        unchanged_edit: bool = not oversize_final and _is_unchanged_edit(generation, files_changed=files_changed)
+        unchanged_edit: bool = _is_unchanged_edit(generation, files_changed=files_changed)
         if not generation.format_ok and generation.format_error == "timeout" and not files_changed:
             test: TestRun = TestRun(
                 passed=False,
@@ -669,6 +671,73 @@ def _revert_paths(workdir: Path, baseline: dict[str, bytes], paths: tuple[str, .
 
 
 
+
+def _edit_weight(before: dict[str, bytes], after: dict[str, bytes], files: tuple[str, ...]) -> tuple[int, int]:
+    """Smaller is better: diff lines, then the largest new-file line count."""
+    new_lines: list[int] = [lines for _, lines in _new_file_line_counts(before, after, files)]
+    return (diff_line_count(before, after, files), max(new_lines) if new_lines else 0)
+
+
+def _required_exports(workdir: Path, editable: tuple[str, ...]) -> dict[str, set[str]]:
+    """Names the tests import from editable modules, e.g. ``import_legacy`` from ``src/legacy.py``."""
+    wanted: dict[str, set[str]] = {}
+    tests: Path = workdir / "tests"
+    if not tests.is_dir():
+        return wanted
+    allowed: set[str] = set(editable)
+    for path in tests.rglob("test_*.py"):
+        try:
+            tree: ast.AST = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or not node.module:
+                continue
+            relative: str | None = _module_file(node.module, allowed)
+            if relative is None:
+                continue
+            names: set[str] = {alias.name for alias in node.names if alias.name != "*"}
+            if names:
+                wanted.setdefault(relative, set()).update(names)
+    return wanted
+
+
+def _module_file(module: str, editable: set[str]) -> str | None:
+    dotted: str = module.replace(".", "/") + ".py"
+    for candidate in (dotted, "src/" + dotted, dotted.split("/", 1)[-1]):
+        if candidate in editable:
+            return candidate
+    return None
+
+
+def _tree_has_exports(tree: dict[str, bytes], required: dict[str, set[str]]) -> bool:
+    if not required:
+        return True
+    return all(needed <= _exported_names(tree.get(relative, b"")) for relative, needed in required.items())
+
+
+def _exported_names(source: bytes) -> set[str]:
+    try:
+        parsed: ast.AST = ast.parse(source.decode("utf-8", "replace"))
+    except SyntaxError:
+        return set()
+    found: set[str] = set()
+    for node in parsed.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            found.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    found.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            found.add(node.target.id)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    found.add(alias.asname or alias.name)
+    return found
+
+
 def _new_file_line_counts(
     before: dict[str, bytes], after: dict[str, bytes], files: tuple[str, ...]
 ) -> list[tuple[str, int]]:
@@ -730,17 +799,27 @@ def _best_index(
     snapshots: list[dict[str, bytes]],
     baseline: dict[str, bytes],
     files: tuple[str, ...],
+    required: dict[str, set[str]] | None = None,
 ) -> int | None:
     """Attempt to continue from: most tests passing among attempts whose code ran.
 
-    Ties go to the smaller change from the original files, so a rewrite does not win."""
-    ranked: list[tuple[int, int, int]] = []
+    Ties go to the smaller change from the original files, so a rewrite does not win.
+    A tree that dropped a required export is never chosen over one that still has it,
+    even if nothing has passed a test yet."""
+    needed: dict[str, set[str]] = required or {}
+    ran: list[tuple[int, int, int]] = []
+    exported: list[tuple[int, int, int]] = []
     for item, tree in zip(history, snapshots):
-        if item.kind in _RAN_KINDS and item.tests_passed >= 0:
-            ranked.append((item.tests_passed, -diff_line_count(baseline, tree, files), item.index))
-    if not ranked:
-        return None
-    return max(ranked)[2]
+        has_exports: bool = _tree_has_exports(tree, needed)
+        if item.kind in _RAN_KINDS and item.tests_passed >= 0 and (has_exports or not needed):
+            ran.append((item.tests_passed, -diff_line_count(baseline, tree, files), item.index))
+        if has_exports:
+            exported.append((item.tests_passed, -diff_line_count(baseline, tree, files), item.index))
+    if ran:
+        return max(ran)[2]
+    if exported:
+        return max(exported)[2]
+    return None
 
 
 def _write_lessons(

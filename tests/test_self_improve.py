@@ -103,13 +103,20 @@ def test_oversize_retry_is_discarded_and_redone_with_a_smaller_change(tmp_path: 
     assert round(second.cost_usd, 2) == 0.02  # both generations are billed
 
 
-def test_still_oversize_after_redo_reverts_and_keeps_the_best_code(tmp_path: Path) -> None:
-    engine = Scripted([ADD_OK, BIG_REWRITE, BIG_REWRITE, GOOD])
+def test_still_oversize_after_redo_keeps_the_shorter_edit_and_runs_tests(tmp_path: Path) -> None:
+    huge_a = ADD_OK.replace("return 0", "x = 0\n" + "    x += 1\n" * 30 + "    return 0")
+    huge_b = ADD_OK.replace("return 0", "x = 0\n" + "    x += 1\n" * 20 + "    return 0")
+    engine = Scripted([ADD_OK, huge_a, huge_b, GOOD])
     result = _run(tmp_path, engine, max_diff_lines=6)
-    rejected = result.attempts[1]
-    assert not rejected.passed and rejected.kind == "format" and "limit 6" in rejected.excerpt
-    assert (tmp_path / "src" / "calc.py").read_text() == GOOD  # attempt 3 started from ADD_OK
-    assert engine.seen[3] == ADD_OK and result.local_eventual
+    second = result.attempts[1]
+    assert not second.passed and second.kind == "assertion"
+    assert second.oversize_rejected > 6
+    assert "0 != 3" in (second.detail + second.targeted + second.excerpt)
+    # The shorter oversize edit was kept and tested; the next try starts from the best running tree.
+    assert engine.seen[2] == ADD_OK  # redo starts from the same best tree after the first huge write is reverted
+    assert engine.seen[3] == ADD_OK
+    assert result.local_eventual
+    assert (tmp_path / "src" / "calc.py").read_text() == GOOD
 
 
 def test_guard_can_be_turned_off(tmp_path: Path) -> None:
@@ -307,4 +314,20 @@ def test_new_file_over_the_line_cap_is_redone(tmp_path: Path) -> None:
     assert "new-file limit" in engine.prompts[1]
     assert result.attempts[0].oversize_rejected > 0
     assert (tmp_path / "src" / "imp.py").read_text() == IMP_GOOD
+
+
+def test_retry_does_not_prefer_a_tree_that_dropped_the_entrypoint(tmp_path: Path) -> None:
+    missing = "def other():\n    return 1\n"
+    engine = FileScripted("src/imp.py", [IMP_BAD, missing, IMP_GOOD])
+    result = run_retry_loop(
+        engine,
+        prompt="SPEC: load a csv.",
+        editable_files=("src/imp.py",),
+        test_command=IMP_CMD,
+        workdir=_imp(tmp_path),
+        max_diff_lines=0,
+        max_new_file_lines=0,
+    )
+    assert engine.seen[2] == IMP_BAD  # not the file that dropped load()
+    assert result.local_eventual and (tmp_path / "src" / "imp.py").read_text() == IMP_GOOD
 
