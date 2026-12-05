@@ -47,6 +47,8 @@ class NightScheduler:
         dry_run: bool = False,
         max_ticks: int = 50,
         max_seconds: float | None = None,
+        use_lessons: bool = True,
+        lessons_path: Path | None = None,
     ) -> None:
         self._project_root: Path = project_root.resolve()
         self._database_path: Path = database_path
@@ -54,6 +56,8 @@ class NightScheduler:
         self._dry_run: bool = dry_run
         self._max_ticks: int = max_ticks
         self._max_seconds: float | None = max_seconds
+        self._use_lessons: bool = use_lessons
+        self._lessons_path: Path | None = lessons_path
         self._guard: WriteGuard = WriteGuard(self._project_root)
 
     def run(self) -> NightRunResult:
@@ -64,6 +68,8 @@ class NightScheduler:
             build_context=True,
             execute=True,
             dry_run=self._dry_run,
+            use_lessons=self._use_lessons,
+            lessons_path=self._lessons_path,
         )
         tick_results: list[TickResult] = []
         stop_reason: str = "queue_idle"
