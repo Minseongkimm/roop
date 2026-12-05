@@ -28,15 +28,15 @@ else
 fi
 
 mkdir -p "$HOME/roop-runs/overnight"
+# Lessons stay on unless the caller passes --no-lessons.
 .venv/bin/python -m roop.cli eval overnight \
   --project "$HOME/roop-runs/overnight" \
+  --suite evals/v3/manifest.json \
   --split heldout \
-  --base-model qwen/qwen3-coder \
+  --base-model qwen/qwen4-35b-a3b \
   --base-url https://openrouter.ai/api/v1 \
   --base-key-env OPENROUTER_API_KEY \
-  --fallback-model moonshotai/kimi-k2.7-code \
-  --fallback-base-url https://openrouter.ai/api/v1 \
-  --fallback-key-env OPENROUTER_API_KEY \
+  --no-fallback \
   --max-attempts 3 \
   --attempt-timeout 600 \
   --max-cost-usd 5 \

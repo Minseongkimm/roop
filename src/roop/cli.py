@@ -112,6 +112,12 @@ def tick_command(
         "--dry-run",
         help="Execute with synthetic JSON (no Ollama)",
     ),
+    lessons_path: Optional[Path] = typer.Option(
+        None,
+        "--lessons-path",
+        help="Lessons file (default <project>/.roop/lessons.jsonl); use --no-lessons to skip",
+    ),
+    no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
 ) -> None:
     """Run one orchestrator tick. Use --execute/--dry-run for real harness."""
     agent_role: AgentRole = _parse_role(role)
@@ -127,6 +133,8 @@ def tick_command(
         build_context=not no_context,
         execute=should_execute,
         dry_run=dry_run,
+        use_lessons=not no_lessons,
+        lessons_path=lessons_path,
     )
     result: TickResult = loop.tick()
     typer.echo(result.message)
@@ -157,6 +165,12 @@ def night_command(
         "--max-seconds",
         help="Optional wall-clock hard stop; commits wip/ branch when hit",
     ),
+    lessons_path: Optional[Path] = typer.Option(
+        None,
+        "--lessons-path",
+        help="Lessons file (default <project>/.roop/lessons.jsonl); use --no-lessons to skip",
+    ),
+    no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
 ) -> None:
     """Drain the queue and write a morning report under ``.agent/reports/``."""
     from roop.scheduler.night import NightRunResult, NightScheduler
@@ -170,6 +184,8 @@ def night_command(
         dry_run=dry_run,
         max_ticks=max_ticks,
         max_seconds=max_seconds,
+        use_lessons=not no_lessons,
+        lessons_path=lessons_path,
     )
     result: NightRunResult = scheduler.run()
     typer.echo(

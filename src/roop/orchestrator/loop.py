@@ -41,6 +41,8 @@ class OrchestratorLoop:
         dry_run: bool = False,
         model: ModelAdapter | None = None,
         api_model: ModelAdapter | None = None,
+        use_lessons: bool = True,
+        lessons_path: Path | None = None,
     ) -> None:
         self._store: TaskStore = store
         self._project_root: Path | None = (
@@ -52,6 +54,7 @@ class OrchestratorLoop:
         self._dry_run: bool = dry_run
         self._model: ModelAdapter | None = model
         self._api_model: ModelAdapter | None = api_model
+        self._lessons = _lesson_store(project_root, use_lessons=use_lessons, lessons_path=lessons_path)
 
     @classmethod
     def from_database(
@@ -65,6 +68,8 @@ class OrchestratorLoop:
         dry_run: bool = False,
         model: ModelAdapter | None = None,
         api_model: ModelAdapter | None = None,
+        use_lessons: bool = True,
+        lessons_path: Path | None = None,
     ) -> OrchestratorLoop:
         return cls(
             TaskStore(database_path),
@@ -75,6 +80,8 @@ class OrchestratorLoop:
             dry_run=dry_run,
             model=model,
             api_model=api_model,
+            use_lessons=use_lessons,
+            lessons_path=lessons_path,
         )
 
     def tick(self) -> TickResult:
@@ -160,7 +167,7 @@ class OrchestratorLoop:
                 round_log_path=str(log_path) if log_path else None,
             )
         previous_saw: str = task.last_failure_feedback
-        feedback: str = previous_saw
+        feedback: str = _with_lessons(self._lessons, task, previous_saw, self._project_root)
         executor: AgentExecutor = AgentExecutor(
             self._project_root,
             self._store,
@@ -185,6 +192,7 @@ class OrchestratorLoop:
             )
             failure = f"EXECUTION ERROR: {type(exc).__name__}: {exc}"
             self._store.set_failure_feedback(task.id, failure)
+            _record_failure(self._lessons, task, self._project_root, failure)
             retried: Task = self._store.transition(
                 task.id,
                 TaskStatus.PENDING,
@@ -255,6 +263,8 @@ class OrchestratorLoop:
                     evidence=verify.saw[:200],
                 )
             )
+            if previous_saw:
+                _record_fix(self._lessons, task, self._project_root, previous_saw, task.retry_count + 1)
             message = (
                 f"tick GREEN task {task.id}: {task.title} "
                 f"({execution.message})"
@@ -296,6 +306,7 @@ class OrchestratorLoop:
         if source_text:
             saw = f"{saw}\n\n{source_text}"
         self._store.set_failure_feedback(task.id, saw)
+        _record_failure(self._lessons, task, self._project_root, saw)
         output: str = execution.model_raw.strip()
         repeated_output: bool = task.retry_count >= 1 and task.last_model_output == output
         self._store.set_last_model_output(task.id, output)
@@ -546,3 +557,96 @@ def _usage_delta(
 ) -> tuple[int, float]:
     calls, cost = _adapter_usage(model)
     return max(0, calls - before_calls), max(0.0, cost - before_cost)
+
+
+def _lesson_store(project_root: Path | None, *, use_lessons: bool, lessons_path: Path | None):
+    from roop.engines.lessons import LessonStore
+
+    if not use_lessons or project_root is None:
+        return None
+    path = Path(lessons_path) if lessons_path is not None else project_root / ".roop" / "lessons.jsonl"
+    return LessonStore(path)
+
+
+def _lesson_task_id(task: Task) -> str:
+    title: str = " ".join((task.title or "").split())
+    return title or str(task.id)
+
+
+def _task_files(project_root: Path, task: Task) -> tuple[str, ...]:
+    from roop.harness.fs_guard import match_allow_path
+
+    found: list[str] = []
+    if not project_root.is_dir():
+        return ()
+    for path in sorted(project_root.rglob("*")):
+        if not path.is_file():
+            continue
+        relative: str = path.relative_to(project_root).as_posix()
+        if relative.startswith(".") or "__pycache__" in relative:
+            continue
+        if match_allow_path(relative, task.allow_paths):
+            found.append(relative)
+        if len(found) >= 20:
+            break
+    return tuple(found)
+
+
+def _with_lessons(store, task: Task, feedback: str, project_root: Path) -> str:
+    if store is None:
+        return feedback
+    known: str = store.relevant(_lesson_task_id(task), _task_files(project_root, task))
+    if not known:
+        return feedback
+    block: str = "Lessons from earlier runs on this code (do not repeat these):\n" + known
+    return f"{block}\n\n{feedback}" if feedback.strip() else block
+
+
+def _record_failure(store, task: Task, project_root: Path, saw: str) -> None:
+    if store is None:
+        return
+    from roop.engines.feedback import failure_blocks, failure_cause, failing_line
+    from roop.engines.retry_loop import classify_test_failure
+
+    kind: str = classify_test_failure(saw)
+    files: tuple[str, ...] = _task_files(project_root, task)
+    blocks: dict[str, str] = failure_blocks(saw)
+    if not blocks:
+        store.record_failure(
+            task_id=_lesson_task_id(task),
+            test="verify",
+            kind=kind,
+            files=files,
+            cause=" ".join(saw.split())[:200],
+        )
+        return
+    for name, block in blocks.items():
+        store.record_failure(
+            task_id=_lesson_task_id(task),
+            test=name,
+            kind=kind,
+            files=files,
+            cause=failure_cause(block),
+            line=failing_line(block, project_root, files),
+        )
+
+
+def _record_fix(store, task: Task, project_root: Path, previous: str, attempt: int) -> None:
+    if store is None:
+        return
+    from roop.engines.feedback import failure_blocks
+    from roop.engines.retry_loop import classify_test_failure
+
+    tests: list[str] = list(failure_blocks(previous)) or ["verify"]
+    files: tuple[str, ...] = _task_files(project_root, task)
+    kind: str = classify_test_failure(previous)
+    for name in tests:
+        store.record_fix(
+            task_id=_lesson_task_id(task),
+            test=name,
+            kind=kind,
+            files=files,
+            diff="passed after retry",
+            attempt=attempt,
+        )
+

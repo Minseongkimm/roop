@@ -184,3 +184,29 @@ def test_morning_report_lists_unsolved_with_cause_and_new_lessons(tmp_path: Path
     assert "Lessons added tonight (1):" in text
     assert "[failed] audit-fields: test_x failed (assertion): 1 != 2" in text
     assert "Lessons added" not in render_night_summary([row])
+
+
+def test_run_overnight_script_defaults_to_qwen4_no_fallback_v3_and_lessons() -> None:
+    text = Path("scripts/run-overnight.sh").read_text(encoding="utf-8")
+    assert "--base-model qwen/qwen4-35b-a3b" in text
+    assert "--suite evals/v3/manifest.json" in text
+    assert "--no-fallback" in text
+    assert "qwen/qwen3-coder" not in text
+    assert "kimi" not in text
+    # The script itself does not pass --no-lessons; only a caller can add it after "$@".
+    command = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert "--no-lessons" not in command
+
+
+def test_eval_and_night_cli_keep_lessons_on_unless_disabled() -> None:
+    from typer.testing import CliRunner
+
+    from roop.cli import app
+
+    runner = CliRunner()
+    for args in (["eval", "retry", "--help"], ["eval", "overnight", "--help"], ["tick", "--help"], ["night", "--help"]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert "--no-lessons" in result.output
+        assert "--lessons-path" in result.output
+
