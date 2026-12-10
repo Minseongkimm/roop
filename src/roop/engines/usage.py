@@ -52,7 +52,7 @@ class AttemptUsage:
 
 
 def canonical_model(model: str) -> str:
-    """Strip the Aider provider prefix so the price table can match."""
+    """Strip the provider prefix so the price table can match."""
     name: str = (model or "").strip()
     if name.startswith("openai/"):
         return name[len("openai/") :]
@@ -109,10 +109,10 @@ def usage_from_openrouter(model: str, payload: dict[str, object]) -> AttemptUsag
 
 
 def usage_from_text(text: str, *, model: str) -> AttemptUsage:
-    """Read usage from a JSON payload or Aider's Tokens/Cost lines."""
+    """Read usage from a JSON payload."""
     log: str = text or ""
     payload: dict[str, object] | None = _extract_usage_payload(log)
-    reported: AttemptUsage | None = _usage_from_aider_report(log, model=model)
+    reported: AttemptUsage | None = _usage_from_token_lines(log, model=model)
     if payload is not None:
         usage: AttemptUsage = usage_from_openrouter(model, payload)
         generation_id: str = usage.generation_id or _generation_id(log)
@@ -145,7 +145,7 @@ def usage_from_text(text: str, *, model: str) -> AttemptUsage:
 
 
 def has_reported_cost(text: str) -> bool:
-    """True when the log itself states a non-zero cost (JSON usage.cost or Aider Cost line)."""
+    """True when the log itself states a non-zero cost (JSON usage.cost or Cost line)."""
     payload: dict[str, object] | None = _extract_usage_payload(text or "")
     if payload is not None:
         data: dict[str, object] = payload
@@ -163,8 +163,8 @@ def has_reported_cost(text: str) -> bool:
     return cost_match is not None and float(cost_match.group("message")) > 0
 
 
-def _usage_from_aider_report(text: str, *, model: str) -> AttemptUsage | None:
-    """Parse Aider lines like 'Tokens: 1.4k sent, 1.1k received.' and 'Cost: $0.0012 message, $0.0034 session.'"""
+def _usage_from_token_lines(text: str, *, model: str) -> AttemptUsage | None:
+    """Parse lines like 'Tokens: 1.4k sent, 1.1k received.' and 'Cost: $0.0012 message, $0.0034 session.'"""
     token_match: re.Match[str] | None = None
     for match in _TOKEN_LINE_RE.finditer(text):
         token_match = match

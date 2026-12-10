@@ -222,4 +222,4 @@ def _is_ignored(relative: Path) -> bool:
         return True
     if relative.suffix in _IGNORED_SUFFIXES:
         return True
-    return relative.name.startswith(".aider")
+    return relative.name.startswith(".grok")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from roop.engines.aider_engine import AiderEngine
+from roop.engines.grok_engine import GrokBuildEngine
 from roop.engines.base import CodingEngine
 from roop.engines.budget import (
     BEST_OF_TEMPERATURES,
@@ -29,8 +29,8 @@ def build_engine(name: str) -> CodingEngine:
     key: str = name.strip().lower()
     if key == "roop":
         return RoopEngine()
-    if key == "aider":
-        return AiderEngine()
+    if key == "grok":
+        return GrokBuildEngine()
     raise ValueError(f"unknown engine: {name}")
 
 

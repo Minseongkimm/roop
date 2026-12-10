@@ -12,3 +12,14 @@ api_backend = "chat_completions"
 temperature = 0.0
 context_window = 128000
 max_completion_tokens = 32768
+
+# Stronger fallback attempt (eval overnight --grok-fallback-model kimi-or, off unless fallback is enabled).
+[model.kimi-or]
+model = "moonshotai/kimi-k2.7-code"
+name = "Kimi K2.7 Code (OpenRouter)"
+base_url = "https://openrouter.ai/api/v1"
+env_key = "OPENROUTER_API_KEY"
+api_backend = "chat_completions"
+temperature = 0.0
+context_window = 128000
+max_completion_tokens = 32768

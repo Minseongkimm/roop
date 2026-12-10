@@ -1,4 +1,4 @@
-"""Grok Build worker (headless `grok -p`). Same contract as AiderEngine: it only edits files.
+"""Grok Build worker (headless `grok -p`). It only edits files; the harness still decides pass or fail.
 
 The model is a custom entry in ``~/.grok/config.toml`` (OpenAI-compatible endpoint, key from an
 env var), so no xAI login or Grok model is involved. The harness still decides pass or fail.
@@ -13,7 +13,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 
-from roop.engines.aider_engine import (
+from roop.engines.proc import (
     _editable_files_changed,
     _ensure_editable_files,
     _output_text,
@@ -25,15 +25,6 @@ from roop.engines.base import EngineGeneration, EngineRequest
 from roop.engines.usage import AttemptUsage, price_per_token
 
 DEFAULT_MAX_TURNS: int = 25
-DEFAULT_WORKER: str = "grok"
-
-
-def resolve_worker(choice: str = "") -> str:
-    """Worker name: explicit choice, else $ROOP_WORKER, else grok. Raises ValueError if unknown."""
-    name: str = (choice or os.environ.get("ROOP_WORKER", "")).strip().lower() or DEFAULT_WORKER
-    if name not in ("grok", "aider"):
-        raise ValueError(f"unknown worker {name!r} (use grok or aider)")
-    return name
 DENIED_TOOLS: str = "web_search,web_fetch"
 
 

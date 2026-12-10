@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from roop.engines.base import EngineGeneration, EngineRequest
-from roop.engines.escalation import build_escalation_engine, escalation_config
 from roop.engines.retry_loop import (
     EXCEPTION_CONTRACT,
     build_retry_prompt,
@@ -100,7 +99,7 @@ def test_expected_vs_actual_is_front_of_retry_prompt() -> None:
     history = [
         AttemptRecord(
             index=0,
-            engine="aider",
+            engine="grok",
             temperature=0.0,
             passed=False,
             kind="assertion",
@@ -200,41 +199,6 @@ def test_escalation_not_used_when_local_passes(tmp_path: Path) -> None:
     assert not result.escalated and api.prompts == []
 
 
-def test_escalation_config_default_disabled_and_key_by_name(tmp_path: Path) -> None:
-    assert escalation_config(environ={}).problem() == "disabled"
-    config = escalation_config(preset="groq", environ={})
-    assert config.enabled and config.key_env == "GROQ_API_KEY"
-    assert "api.groq.com" in config.base_url
-    missing = escalation_config(enabled=True, base_url="http://x/v1", model="m", key_env="ROOP_TEST_NO_SUCH_KEY", environ={})
-    assert missing.problem() == "env ROOP_TEST_NO_SUCH_KEY is empty"
-    assert build_escalation_engine(missing) is None
-
-
-def test_escalation_engine_passes_key_only_via_env(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.setenv("ROOP_TEST_KEY", "secret-value-123")
-    seen: dict[str, object] = {}
-
-    def runner(command, **kwargs):  # type: ignore[no-untyped-def]
-        import subprocess
-
-        seen["command"] = command
-        seen["env"] = kwargs["env"]
-        (kwargs["cwd"] / "src" / "adder.py").write_text(GOOD)
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    config = escalation_config(enabled=True, base_url="http://x/v1", model="m1", key_env="ROOP_TEST_KEY", environ={})
-    engine = build_escalation_engine(config, binary="aider", runner=runner)
-    assert engine is not None
-    workdir = _project(tmp_path)
-    engine.generate(EngineRequest(prompt="p", editable_files=("src/adder.py",), test_command=TEST_CMD, workdir=workdir))
-    assert "secret-value-123" not in " ".join(seen["command"])  # type: ignore[arg-type]
-    assert seen["env"]["OPENAI_API_KEY"] == "secret-value-123"  # type: ignore[index]
-    assert seen["env"]["OPENAI_API_BASE"] == "http://x/v1"  # type: ignore[index]
-    assert seen["command"][seen["command"].index("--model") + 1] == "openai/m1"  # type: ignore[union-attr,index]
-    settings = (workdir / ".agent" / "aider-model.yml").read_text()
-    assert "secret" not in settings and "num_ctx" not in settings and "max_tokens" in settings
-
-
 def test_summary_separates_local_and_api() -> None:
     rows = [
         {"first_pass": True, "local_eventual": True, "eventual": True, "local_attempts": 1},
@@ -294,7 +258,7 @@ def test_identical_edit_is_not_format_and_replays_the_real_failure(tmp_path: Pat
     assert result.local_eventual
 
 
-def test_format_feedback_strips_the_aider_banner(tmp_path: Path) -> None:
+def test_format_feedback_strips_the_worker_banner(tmp_path: Path) -> None:
     class Banner(ScriptedEngine):
         def generate(self, request: EngineRequest) -> EngineGeneration:
             self.prompts.append(request.prompt)
@@ -302,7 +266,6 @@ def test_format_feedback_strips_the_aider_banner(tmp_path: Path) -> None:
                 format_ok=False,
                 format_error=(
                     "Detected dumb terminal, disabling fancy input.\n"
-                    "Aider v0.86.2\n"
                     "Model: ollama_chat/qwen2.5-coder:7b\n"
                     "no editable file changed"
                 ),
@@ -312,5 +275,4 @@ def test_format_feedback_strips_the_aider_banner(tmp_path: Path) -> None:
     excerpt = result.attempts[0].excerpt
     assert result.kinds == ("format",)
     assert "Detected dumb terminal" not in excerpt
-    assert "Aider v0.86.2" not in excerpt
     assert "no editable file changed" in excerpt

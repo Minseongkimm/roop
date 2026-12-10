@@ -109,8 +109,8 @@ EXCEPTION_CONTRACT: str = (
     "requires an int. Raise only the exception types named in the spec."
 )
 _FAILED_TEST_RE: re.Pattern[str] = re.compile(r"^(FAIL|ERROR): (\S+) \(([^)]+)\)", re.MULTILINE)
-_AIDER_BANNER_RE: re.Pattern[str] = re.compile(
-    r"^(?:>\s*)?(Detected dumb terminal\b|Aider v\d|Model:|Git repo:|Repo-map:|Added .+ to the chat\.)"
+_BANNER_RE: re.Pattern[str] = re.compile(
+    r"^(?:>\s*)?(Detected dumb terminal\b|Model:|Git repo:|Repo-map:|Added .+ to the chat\.)"
 )
 _UNEXPECTED_EXC_RE: re.Pattern[str] = re.compile(
     r"^\s*(?!AssertionError)([A-Za-z_][\w.]*(?:Error|Exception)):", re.MULTILINE
@@ -210,11 +210,11 @@ def failing_tests(output: str) -> tuple[str, ...]:
     return tuple(sorted({match.group(2) for match in _FAILED_TEST_RE.finditer(output or "")}))
 
 
-def strip_aider_banner(text: str) -> str:
-    """Drop Aider's startup banner so feedback is the test failure, not the CLI log."""
+def strip_worker_banner(text: str) -> str:
+    """Drop a worker startup banner so feedback is the test failure, not the CLI log."""
     kept: list[str] = []
     for line in (text or "").splitlines():
-        if _AIDER_BANNER_RE.match(line.strip()):
+        if _BANNER_RE.match(line.strip()):
             continue
         kept.append(line)
     return "\n".join(kept).strip()
@@ -222,7 +222,7 @@ def strip_aider_banner(text: str) -> str:
 
 def failure_excerpt(output: str, limit: int = _EXCERPT_CHARS) -> str:
     """Keep the unittest failure blocks; drop the passing ``... ok`` lines."""
-    text: str = strip_aider_banner(output or "")
+    text: str = strip_worker_banner(output or "")
     start: int = text.find("=" * 20)
     if start >= 0:
         text = text[start:]
@@ -722,7 +722,7 @@ def _is_unchanged_edit(generation: EngineGeneration, *, files_changed: bool) -> 
 
 
 def _format_feedback(format_error: str) -> str:
-    cleaned: str = strip_aider_banner(format_error)
+    cleaned: str = strip_worker_banner(format_error)
     if not cleaned or cleaned == "unchanged":
         cleaned = "no editable file changed"
     return f"format: {cleaned}"[:600]
@@ -731,7 +731,7 @@ def _format_feedback(format_error: str) -> str:
 def _previous_real_failure(history: list[AttemptRecord]) -> str:
     """Last test excerpt that is not an edit-format or banner report."""
     for item in reversed(history):
-        text: str = strip_aider_banner(item.excerpt)
+        text: str = strip_worker_banner(item.excerpt)
         if not text or item.kind == "format" or text.startswith("format:"):
             continue
         return text

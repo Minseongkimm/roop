@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from roop.engines.aider_engine import AiderEngine, StalledProcess, run_process_group
+from roop.engines.proc import StalledProcess, run_process_group
 from roop.engines.base import EngineGeneration, EngineRequest
 from roop.engines.checklist import checklist_block, extract_checklist
 from roop.engines.patterns import (
@@ -202,28 +202,6 @@ def test_overall_timeout_still_raises_plain_timeout() -> None:
     with pytest.raises(subprocess.TimeoutExpired) as caught:
         run_process_group([sys.executable, "-c", code], timeout=1.0, stall_timeout=30.0)
     assert not isinstance(caught.value, StalledProcess)
-
-
-def test_engine_reports_a_stall_as_infra_and_restores_files(tmp_path: Path) -> None:
-    (tmp_path / "src").mkdir()
-    target = tmp_path / "src" / "a.py"
-    target.write_text("original\n")
-
-    def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        assert kwargs["stall_timeout"] == 7.0
-        target.write_text("half written\n")
-        raise StalledProcess(command, 7.0, output="banner", stderr="")
-
-    engine = AiderEngine(binary="aider", model="openai/m", num_ctx=None, runner=runner, stall_seconds=7.0)
-    made = engine.generate(EngineRequest(prompt="p", editable_files=("src/a.py",), test_command="true", workdir=tmp_path))
-    assert made.infra_event == STALL and not made.format_ok and made.format_error == "timeout"
-    assert target.read_text() == "original\n"
-
-
-def test_stall_watchdog_defaults_on_for_api_engines_only() -> None:
-    api = AiderEngine(binary="aider", model="openai/m", num_ctx=None, extra_env={"OPENAI_API_BASE": "http://x"})
-    local = AiderEngine(binary="aider")
-    assert api._stall_seconds == 120.0 and local._stall_seconds == 0.0
 
 
 # --------------------------------------------------------------------------- retry loop (mock engine)

@@ -52,18 +52,3 @@ def test_generate_unchanged_is_format_failure(tmp_path: Path) -> None:
 
     gen = GrokBuildEngine(binary="grok", runner=runner).generate(_request(tmp_path))
     assert not gen.format_ok and gen.format_error == "error_max_turns"
-
-
-def test_resolve_worker_default_and_override(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    import pytest
-
-    from roop.engines.grok_engine import resolve_worker
-
-    monkeypatch.delenv("ROOP_WORKER", raising=False)
-    assert resolve_worker("") == "grok"
-    assert resolve_worker("aider") == "aider"
-    monkeypatch.setenv("ROOP_WORKER", "aider")
-    assert resolve_worker("") == "aider"
-    assert resolve_worker("grok") == "grok"
-    with pytest.raises(ValueError):
-        resolve_worker("other")

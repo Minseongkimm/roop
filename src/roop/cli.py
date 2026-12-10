@@ -545,7 +545,7 @@ def eval_compare_command(
         dir_okay=True,
         help="Workspace for per-task scratch directories and the scorecard",
     ),
-    engine: str = typer.Option(..., "--engine", help="roop or aider"),
+    engine: str = typer.Option(..., "--engine", help="roop or grok"),
     split: str = typer.Option("heldout", "--split", help="practice or heldout"),
     difficulty: Optional[str] = typer.Option(
         None,
@@ -592,12 +592,6 @@ def eval_retry_command(
     ),
     task: Optional[list[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable)"),
     max_local: int = typer.Option(3, "--max-local", help="Local attempts per task"),
-    worker: str = typer.Option("", "--worker", help="grok (Grok Build headless, default) or aider; env ROOP_WORKER"),
-    escalate: bool = typer.Option(False, "--escalate/--no-escalate", help="Hand failed tasks to an API model"),
-    escalate_preset: Optional[str] = typer.Option(None, "--escalate-preset", help="e.g. groq"),
-    escalate_base_url: Optional[str] = typer.Option(None, "--escalate-base-url"),
-    escalate_model: Optional[str] = typer.Option(None, "--escalate-model"),
-    escalate_key_env: Optional[str] = typer.Option(None, "--escalate-key-env", help="Env var NAME holding the key"),
     suite: Optional[Path] = typer.Option(
         None,
         "--suite",
@@ -606,7 +600,7 @@ def eval_retry_command(
     attempt_timeout: Optional[float] = typer.Option(
         None,
         "--attempt-timeout",
-        help="Seconds before the Aider process group is killed (default 240, 600 for several files)",
+        help="Seconds before the worker process group is killed (default 600)",
     ),
     lessons_path: Optional[Path] = typer.Option(
         None,
@@ -633,45 +627,19 @@ def eval_retry_command(
         help="Discard a newly created editable file over this many lines (0 = off)",
     ),
 ) -> None:
-    """Failure-aware retry loop (Aider + local model), optional API escalation."""
-    from roop.engines.aider_engine import AiderEngine
-    from roop.engines.escalation import build_escalation_engine, escalation_config
+    """Failure-aware retry loop with the Grok Build worker."""
     from roop.engines.lessons import default_lessons_path
     from roop.engines.rules import default_rules_path
     from roop.eval.compare import load_compare_suite
     from roop.eval.retry_eval import run_retry_eval
 
-    escalation_engine = None
-    if escalate or escalate_preset:
-        config = escalation_config(
-            enabled=True,
-            preset=escalate_preset,
-            base_url=escalate_base_url,
-            model=escalate_model,
-            key_env=escalate_key_env,
-        )
-        problem: str = config.problem()
-        if problem:
-            typer.echo(f"escalation unavailable: {problem}", err=True)
-            raise typer.Exit(code=1)
-        escalation_engine = build_escalation_engine(config)
-        typer.echo(f"escalation: {config.label} via {config.base_url} (key from ${config.key_env})")
-
     def on_attempt(task_id: str, record) -> None:  # type: ignore[no-untyped-def]
         state: str = "pass" if record.passed else record.kind
         typer.echo(f"  {task_id} attempt {record.index + 1} [{record.engine}] {state} ({record.elapsed_seconds:.0f}s)")
 
-    from roop.engines.grok_engine import GrokBuildEngine, resolve_worker
+    from roop.engines.grok_engine import GrokBuildEngine
 
-    try:
-        worker = resolve_worker(worker)
-    except ValueError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=1) from exc
-    if worker == "grok":
-        local_engine = GrokBuildEngine(timeout_seconds=attempt_timeout or 600.0)
-    else:
-        local_engine = AiderEngine(timeout_seconds=attempt_timeout) if attempt_timeout else AiderEngine()
+    local_engine = GrokBuildEngine(timeout_seconds=attempt_timeout or 600.0)
     rows = run_retry_eval(
         engine=local_engine,
         suite=load_compare_suite(suite),
@@ -680,7 +648,6 @@ def eval_retry_command(
         difficulty=difficulty,
         task_ids=list(task) if task else None,
         max_local_attempts=max_local,
-        escalation_engine=escalation_engine,
         on_attempt=on_attempt,
         lessons_path=None if no_lessons else (lessons_path or default_lessons_path()),
         rules_path=None if no_rules else (rules_path or default_rules_path()),
@@ -732,11 +699,6 @@ def eval_overnight_command(
     fallback_model: str = typer.Option("moonshotai/kimi-k2.7-code", "--fallback-model"),
     fallback_base_url: str = typer.Option("https://openrouter.ai/api/v1", "--fallback-base-url"),
     fallback_key_env: str = typer.Option("OPENROUTER_API_KEY", "--fallback-key-env"),
-    ollama_first: bool = typer.Option(
-        False,
-        "--ollama-first/--no-ollama-first",
-        help="Optional free first try with local qwen2.5-coder:7b",
-    ),
     max_attempts: int = typer.Option(3, "--max-attempts"),
     attempt_timeout: float = typer.Option(600.0, "--attempt-timeout"),
     fallback_timeout: float = typer.Option(
@@ -770,24 +732,19 @@ def eval_overnight_command(
         help="Discard a newly created editable file over this many lines (0 = off)",
     ),
     no_fallback: bool = typer.Option(False, "--no-fallback", help="All attempts use the base model"),
-    stall_seconds: float = typer.Option(
-        120.0,
-        "--stall-seconds",
-        help="Kill an API worker that prints nothing this long and retry the attempt once (0 = off)",
-    ),
-    worker: str = typer.Option("", "--worker", help="grok (Grok Build headless, default) or aider; env ROOP_WORKER"),
     grok_model: str = typer.Option("qwen4-or", "--grok-model", help="Model key in ~/.grok/config.toml"),
     grok_max_turns: int = typer.Option(25, "--grok-max-turns", help="Turn limit per Grok Build attempt"),
+    grok_fallback_model: str = typer.Option(
+        "kimi-or", "--grok-fallback-model", help="Model key in ~/.grok/config.toml for the stronger fallback attempt"
+    ),
 ) -> None:
-    """OpenRouter base, one stronger fallback, optional free Ollama first try."""
-    from roop.engines.aider_engine import AiderEngine
+    """Grok Build worker on the OpenRouter base model, with one stronger Grok Build fallback attempt."""
+    from roop.engines.grok_engine import GrokBuildEngine
     from roop.engines.lessons import default_lessons_path
     from roop.engines.rules import default_rules_path
     from roop.engines.routing import (
-        OLLAMA_FIRST_MODEL,
         ModelSpec,
         RouteConfig,
-        build_routed_engine,
         split_attempts,
     )
     from roop.eval.retry_eval import run_retry_eval
@@ -808,43 +765,33 @@ def eval_overnight_command(
     if problem:
         typer.echo(f"overnight unavailable: {problem}", err=True)
         raise typer.Exit(code=1)
-    ollama_n, base_n, fallback_n = split_attempts(
+    _ollama_n, base_n, fallback_n = split_attempts(
         max_attempts,
         fallback=config.fallback is not None,
-        ollama_first=ollama_first,
+        ollama_first=False,
     )
-    prelude = AiderEngine(model=OLLAMA_FIRST_MODEL, timeout_seconds=attempt_timeout) if ollama_n else None
-    from roop.engines.grok_engine import resolve_worker
-
-    try:
-        worker = resolve_worker(worker)
-    except ValueError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=1) from exc
-    if worker == "grok":
-        from roop.engines.grok_engine import GrokBuildEngine
-
-        base_engine = GrokBuildEngine(
-            model=grok_model,
-            price_model=config.base.name,
-            timeout_seconds=attempt_timeout,
-            max_turns=grok_max_turns,
-        )
-    else:
-        base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout, stall_seconds=stall_seconds)
+    base_engine = GrokBuildEngine(
+        model=grok_model,
+        price_model=config.base.name,
+        timeout_seconds=attempt_timeout,
+        max_turns=grok_max_turns,
+    )
     fallback = config.fallback
     fallback_engine = (
-        build_routed_engine(fallback, timeout_seconds=fallback_timeout, stall_seconds=stall_seconds)
+        GrokBuildEngine(
+            model=grok_fallback_model,
+            price_model=fallback.name,
+            timeout_seconds=fallback_timeout,
+            max_turns=grok_max_turns,
+        )
         if fallback and fallback_n
         else None
     )
     route: str = f"base {base_engine.name} | " + (
-        f"fallback {fallback.name} via {fallback.base_url} (key from ${fallback.key_env})"
+        f"fallback {fallback_engine.name}"
         if fallback
         else "no fallback"
     )
-    if prelude is not None:
-        route = f"first {prelude.name} | " + route
     typer.echo(f"route: {route}")
     typer.echo(
         f"caps: attempts={config.max_attempts} timeout={attempt_timeout:.0f}s "
@@ -871,8 +818,6 @@ def eval_overnight_command(
         max_local_attempts=base_n,
         escalation_engine=fallback_engine,
         escalation_attempts=fallback_n,
-        prelude_engine=prelude,
-        prelude_attempts=ollama_n,
         max_seconds=config.max_attempts * attempt_timeout,
         max_cost_usd=max_cost_usd,
         verify=True,

@@ -12,15 +12,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from roop.engines.aider_engine import AiderEngine, run_process_group
+from roop.engines.proc import run_process_group
 from roop.engines.base import EngineGeneration, EngineRequest
 from roop.engines.routing import (
-    ModelSpec,
-    RouteConfig,
-    build_routed_engine,
-    fetch_openrouter_generation,
     fetch_openrouter_key,
-    local_attempts,
     settle_spend,
     usage_usd_from_key,
 )
@@ -53,26 +48,6 @@ def test_timeout_kills_the_child_process_group(tmp_path: Path) -> None:
         time.sleep(0.05)
     assert not _alive(parent_pid)
     assert not _alive(child_pid)
-
-
-def test_generate_closes_stdin(tmp_path: Path) -> None:
-    seen: dict[str, object] = {}
-
-    def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        seen["stdin"] = kwargs["stdin"]
-        workdir: Path = kwargs["cwd"]  # type: ignore[assignment]
-        (workdir / "src" / "a.py").write_text("x\n", encoding="utf-8")
-        return subprocess.CompletedProcess(command, 0, stdout="edited", stderr="")
-
-    AiderEngine(binary="aider", runner=runner).generate(
-        EngineRequest(
-            prompt="edit",
-            editable_files=("src/a.py",),
-            test_command="true",
-            workdir=tmp_path,
-        )
-    )
-    assert seen["stdin"] is subprocess.DEVNULL
 
 
 def test_openrouter_cost_is_split_and_price_table_fills_gaps() -> None:
@@ -122,7 +97,7 @@ def test_openrouter_cost_is_split_and_price_table_fills_gaps() -> None:
     assert abs(generation.cost_usd - 0.0002) < 1e-12
 
 
-def test_usage_from_text_parses_aider_tokens_and_cost() -> None:
+def test_usage_from_text_parses_token_lines_and_cost() -> None:
     priced = usage_from_text(
         "Tokens: 1.4k sent, 1.1k received.\nCost: $0.0012 message, $0.0034 session.\nApplied edit to service.py",
         model="openai/qwen/qwen3-coder",
@@ -153,22 +128,6 @@ def test_usage_from_text_parses_aider_tokens_and_cost() -> None:
     assert local.input_tokens == 1000
     assert local.cost_usd == 0
     assert not has_reported_cost("Cost: $0.00 message, $0.00 session.")
-
-
-def test_engine_parses_cost_from_the_end_of_a_long_aider_log(tmp_path: Path) -> None:
-    def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        workdir: Path = kwargs["cwd"]  # type: ignore[assignment]
-        (workdir / "src" / "a.py").write_text("x\n", encoding="utf-8")
-        body = "x" * 5000 + "\nTokens: 1.6k sent, 856 received.\nCost: $0.0025 message, $0.0025 session.\n"
-        return subprocess.CompletedProcess(command, 0, stdout=body, stderr="")
-
-    generation = AiderEngine(binary="aider", model="openai/qwen/qwen3-coder", num_ctx=None, runner=runner).generate(
-        EngineRequest(prompt="p", editable_files=("src/a.py",), test_command="true", workdir=tmp_path)
-    )
-    assert generation.input_tokens == 1600
-    assert generation.output_tokens == 856
-    assert abs(generation.cost_usd - 0.0025) < 1e-12
-    assert "Cost: $0.0025 message" in generation.raw_output
 
 
 def test_settle_spend_waits_until_consecutive_reads_agree() -> None:
@@ -255,103 +214,6 @@ def test_openrouter_key_usage_stays_in_the_header() -> None:
         transport=httpx.MockTransport(handler),
     )
     assert usage_usd_from_key(payload) == 0.0477
-
-
-def test_generation_lookup_uses_the_header_not_the_url() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path.endswith("/generation")
-        assert request.url.params["id"] == "gen-abc"
-        assert request.headers["authorization"] == "Bearer test-key"
-        assert "test-key" not in str(request.url)
-        return httpx.Response(
-            200,
-            json={
-                "data": {
-                    "id": "gen-abc",
-                    "model": "qwen/qwen3-coder",
-                    "tokens_prompt": 8,
-                    "tokens_completion": 2,
-                    "native_tokens_cached": 0,
-                    "usage": 0.00001,
-                }
-            },
-        )
-
-    payload = fetch_openrouter_generation(
-        "gen-abc",
-        api_key="test-key",
-        base_url="https://openrouter.ai/api/v1",
-        transport=httpx.MockTransport(handler),
-    )
-    usage = usage_from_openrouter("qwen/qwen3-coder", payload)
-    assert usage.input_tokens == 8
-    assert usage.output_tokens == 2
-    assert usage.cost_usd == 0.00001
-    assert usage.cache_cost_usd == 0
-
-
-def test_engine_fills_cost_from_a_mocked_generation_lookup(tmp_path: Path) -> None:
-    def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        workdir: Path = kwargs["cwd"]  # type: ignore[assignment]
-        (workdir / "src" / "a.py").write_text("x\n", encoding="utf-8")
-        return subprocess.CompletedProcess(command, 0, stdout="id gen-zzz\n", stderr="")
-
-    def lookup(generation_id: str) -> dict[str, object]:
-        assert generation_id == "gen-zzz"
-        return {
-            "model": "qwen/qwen3-coder",
-            "usage": {"prompt_tokens": 10, "completion_tokens": 1, "cost": 0.00004},
-        }
-
-    generation = AiderEngine(
-        binary="aider",
-        model="openai/qwen/qwen3-coder",
-        num_ctx=None,
-        runner=runner,
-        usage_lookup=lookup,
-    ).generate(
-        EngineRequest(prompt="p", editable_files=("src/a.py",), test_command="true", workdir=tmp_path)
-    )
-    assert generation.input_tokens == 10
-    assert generation.cost_usd == 0.00004
-    assert generation.provider_cost_usd == 0.00004
-
-
-def test_route_accepts_ollama_base_and_openrouter_fallback(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    config = RouteConfig(
-        base=ModelSpec(name="qwen2.5-coder:7b"),
-        fallback=ModelSpec(
-            name="qwen/qwen3-coder",
-            base_url="https://openrouter.ai/api/v1",
-            key_env="OPENROUTER_API_KEY",
-        ),
-    )
-    assert config.problem() == ""
-    assert local_attempts(config) == (2, 1)
-    seen: dict[str, object] = {}
-
-    def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        seen["command"] = command
-        seen["env"] = kwargs["env"]
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    base = build_routed_engine(config.base, timeout_seconds=600, binary="aider", runner=runner)
-    fallback = build_routed_engine(config.fallback, timeout_seconds=600, binary="aider", runner=runner)  # type: ignore[arg-type]
-    fallback._usage_lookup = None
-    base.generate(EngineRequest(prompt="p", editable_files=("src/a.py",), test_command="true", workdir=tmp_path))
-    assert seen["command"][seen["command"].index("--model") + 1] == "ollama_chat/qwen2.5-coder:7b"  # type: ignore[index,union-attr]
-    fallback.generate(
-        EngineRequest(prompt="p", editable_files=("src/a.py",), test_command="true", workdir=tmp_path / "fb")
-    )
-    command = seen["command"]
-    assert isinstance(command, list)
-    assert command[command.index("--model") + 1] == "openai/qwen/qwen3-coder"
-    assert "test-key" not in " ".join(command)
-    env = seen["env"]
-    assert isinstance(env, dict)
-    assert env["OPENAI_API_BASE"] == "https://openrouter.ai/api/v1"
-    assert env["OPENAI_API_KEY"] == "test-key"
 
 
 def test_task_worktree_ignores_ambient_git_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,9 +1,9 @@
 # Worker comparison: Aider vs Grok Build (same model)
 
 Same model (`qwen/qwen4-35b-a3b`, OpenRouter), same 5 v3 tasks, same retry rules (3 attempts, 600s, no
-lessons, no rules, no fallback). Only the worker differs. Run with `scripts/compare_workers.sh aider|grok`.
+lessons, no rules, no fallback). Only the worker differs. (History: the Aider worker has since been removed from Roop.)
 Tasks: email-normalize (easy), audit-fields, waitlist-promote (medium), refactor-pricing, import-legacy (hard).
-Grok Build setup: `grok-config.toml` here, `grok` on PATH (or `ROOP_GROK`), `--worker grok` on `roop eval overnight`.
+Grok Build setup: `grok-config.toml` here, `grok` on PATH (or `ROOP_GROK`).
 
 | Worker | Passed | First try | Wall time (5 tasks) | Cost (OpenRouter key delta) |
 | --- | --- | --- | --- | --- |
