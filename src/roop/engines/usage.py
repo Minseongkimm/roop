@@ -16,6 +16,7 @@ from dataclasses import dataclass
 # qwen3-coder-30b has no published cache price; cached tokens use the prompt
 # price so a missing cache rate cannot hide spend from the run cap.
 PRICE_PER_TOKEN: dict[str, tuple[float, float, float]] = {
+    "qwen/qwen4-35b-a3b": (0.000000024, 0.000000144, 0.0000000012),
     "qwen/qwen3-coder": (0.0000003, 0.000001, 0.0000001),
     "qwen/qwen3-coder-next": (0.00000012, 0.0000008, 0.00000007),
     "qwen/qwen3-coder-flash": (0.000000195, 0.000000975, 0.000000039),

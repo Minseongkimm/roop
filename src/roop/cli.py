@@ -763,6 +763,9 @@ def eval_overnight_command(
         "--stall-seconds",
         help="Kill an API worker that prints nothing this long and retry the attempt once (0 = off)",
     ),
+    worker: str = typer.Option("aider", "--worker", help="aider or grok (Grok Build headless, base model only)"),
+    grok_model: str = typer.Option("qwen4-or", "--grok-model", help="Model key in ~/.grok/config.toml"),
+    grok_max_turns: int = typer.Option(25, "--grok-max-turns", help="Turn limit per Grok Build attempt"),
 ) -> None:
     """OpenRouter base, one stronger fallback, optional free Ollama first try."""
     from roop.engines.aider_engine import AiderEngine
@@ -799,7 +802,20 @@ def eval_overnight_command(
         ollama_first=ollama_first,
     )
     prelude = AiderEngine(model=OLLAMA_FIRST_MODEL, timeout_seconds=attempt_timeout) if ollama_n else None
-    base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout, stall_seconds=stall_seconds)
+    if worker == "grok":
+        from roop.engines.grok_engine import GrokBuildEngine
+
+        base_engine = GrokBuildEngine(
+            model=grok_model,
+            price_model=config.base.name,
+            timeout_seconds=attempt_timeout,
+            max_turns=grok_max_turns,
+        )
+    elif worker == "aider":
+        base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout, stall_seconds=stall_seconds)
+    else:
+        typer.echo(f"unknown --worker {worker!r}", err=True)
+        raise typer.Exit(code=1)
     fallback = config.fallback
     fallback_engine = (
         build_routed_engine(fallback, timeout_seconds=fallback_timeout, stall_seconds=stall_seconds)

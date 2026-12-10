@@ -1,0 +1,14 @@
+# Add to ~/.grok/config.toml (Grok Build). The key is read from $OPENROUTER_API_KEY; never put it here.
+# max_completion_tokens must be large: 8192 truncated whole-file tool calls (error_kind=max_tokens_truncation).
+[features]
+telemetry = false
+
+[model.qwen4-or]
+model = "qwen/qwen4-35b-a3b"
+name = "Qwen4 35B A3B (OpenRouter)"
+base_url = "https://openrouter.ai/api/v1"
+env_key = "OPENROUTER_API_KEY"
+api_backend = "chat_completions"
+temperature = 0.0
+context_window = 128000
+max_completion_tokens = 32768
