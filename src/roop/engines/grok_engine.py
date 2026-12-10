@@ -25,6 +25,15 @@ from roop.engines.base import EngineGeneration, EngineRequest
 from roop.engines.usage import AttemptUsage, price_per_token
 
 DEFAULT_MAX_TURNS: int = 25
+DEFAULT_WORKER: str = "grok"
+
+
+def resolve_worker(choice: str = "") -> str:
+    """Worker name: explicit choice, else $ROOP_WORKER, else grok. Raises ValueError if unknown."""
+    name: str = (choice or os.environ.get("ROOP_WORKER", "")).strip().lower() or DEFAULT_WORKER
+    if name not in ("grok", "aider"):
+        raise ValueError(f"unknown worker {name!r} (use grok or aider)")
+    return name
 DENIED_TOOLS: str = "web_search,web_fetch"
 
 

@@ -592,6 +592,7 @@ def eval_retry_command(
     ),
     task: Optional[list[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable)"),
     max_local: int = typer.Option(3, "--max-local", help="Local attempts per task"),
+    worker: str = typer.Option("", "--worker", help="grok (Grok Build headless, default) or aider; env ROOP_WORKER"),
     escalate: bool = typer.Option(False, "--escalate/--no-escalate", help="Hand failed tasks to an API model"),
     escalate_preset: Optional[str] = typer.Option(None, "--escalate-preset", help="e.g. groq"),
     escalate_base_url: Optional[str] = typer.Option(None, "--escalate-base-url"),
@@ -660,8 +661,19 @@ def eval_retry_command(
         state: str = "pass" if record.passed else record.kind
         typer.echo(f"  {task_id} attempt {record.index + 1} [{record.engine}] {state} ({record.elapsed_seconds:.0f}s)")
 
+    from roop.engines.grok_engine import GrokBuildEngine, resolve_worker
+
+    try:
+        worker = resolve_worker(worker)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if worker == "grok":
+        local_engine = GrokBuildEngine(timeout_seconds=attempt_timeout or 600.0)
+    else:
+        local_engine = AiderEngine(timeout_seconds=attempt_timeout) if attempt_timeout else AiderEngine()
     rows = run_retry_eval(
-        engine=AiderEngine(timeout_seconds=attempt_timeout) if attempt_timeout else AiderEngine(),
+        engine=local_engine,
         suite=load_compare_suite(suite),
         workspace=project,
         split=split,
@@ -763,7 +775,7 @@ def eval_overnight_command(
         "--stall-seconds",
         help="Kill an API worker that prints nothing this long and retry the attempt once (0 = off)",
     ),
-    worker: str = typer.Option("aider", "--worker", help="aider or grok (Grok Build headless, base model only)"),
+    worker: str = typer.Option("", "--worker", help="grok (Grok Build headless, default) or aider; env ROOP_WORKER"),
     grok_model: str = typer.Option("qwen4-or", "--grok-model", help="Model key in ~/.grok/config.toml"),
     grok_max_turns: int = typer.Option(25, "--grok-max-turns", help="Turn limit per Grok Build attempt"),
 ) -> None:
@@ -802,6 +814,13 @@ def eval_overnight_command(
         ollama_first=ollama_first,
     )
     prelude = AiderEngine(model=OLLAMA_FIRST_MODEL, timeout_seconds=attempt_timeout) if ollama_n else None
+    from roop.engines.grok_engine import resolve_worker
+
+    try:
+        worker = resolve_worker(worker)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
     if worker == "grok":
         from roop.engines.grok_engine import GrokBuildEngine
 
@@ -811,11 +830,8 @@ def eval_overnight_command(
             timeout_seconds=attempt_timeout,
             max_turns=grok_max_turns,
         )
-    elif worker == "aider":
-        base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout, stall_seconds=stall_seconds)
     else:
-        typer.echo(f"unknown --worker {worker!r}", err=True)
-        raise typer.Exit(code=1)
+        base_engine = build_routed_engine(config.base, timeout_seconds=attempt_timeout, stall_seconds=stall_seconds)
     fallback = config.fallback
     fallback_engine = (
         build_routed_engine(fallback, timeout_seconds=fallback_timeout, stall_seconds=stall_seconds)

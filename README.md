@@ -1,6 +1,6 @@
 # Roop
 
-An overnight coding-loop **harness**. Roop orchestrates the work, [Aider](https://github.com/Aider-AI/aider) writes the patch, and a deterministic test suite decides pass or fail. There is no LLM judge.
+An overnight coding-loop **harness**. Roop orchestrates the work, Grok Build (headless, default worker) writes the patch, and a deterministic test suite decides pass or fail. There is no LLM judge.
 
 Caps: **3 attempts**, **600 seconds** each. The overnight script uses `qwen/qwen4-35b-a3b` on OpenRouter with `--no-fallback`.
 
@@ -9,7 +9,7 @@ Caps: **3 attempts**, **600 seconds** each. The overnight script uses `qwen/qwen
 ```mermaid
 flowchart TD
   T[Task + golden tests] --> R[Roop orchestrator]
-  R -->|prompt, rules, lessons, checklist| W[Aider worker]
+  R -->|prompt, rules, lessons, checklist| W[Grok Build worker]
   W -->|patch in a worktree| V[Verifier: run tests]
   V -->|pass| Done[Accept + record lesson]
   V -->|fail| F[Targeted feedback]
@@ -41,6 +41,7 @@ Worker: `qwen/qwen4-35b-a3b` via OpenRouter, `--no-fallback`, 3 attempts / 600s.
 | v3 suite (30 tasks, easy / medium / hard) | **26/30** (87%) | 18/30 (60%) | 38m 32s, **~77s/task** | $0.4633 |
 | The 4 v3 failures, after harness fixes | **4/4** | 1 first try; the rest on attempt 2 | three short reruns | $0.0424 + $0.0335 + $0.0187 |
 | Probe suite (8 varied tasks) | **8/8** | 6/8 | one API stall, then a pass | $0.0145 |
+| v3 suite, Grok Build worker (same model) | **30/30** | 28/30 | ~110s/task | $0.42 |
 
 The feedback loop recovered 8 of the 12 first-pass misses on the v3 suite. The four remaining tasks (`audit-fields`, `refactor-pricing`, `waitlist-promote`, `import-legacy`) were rerun after harness changes (richer feedback, soft guards) and all passed. On the probe, `rate-limiter` missed a boundary and was fixed on attempt 2; `feature-top-words` hung once on the API and passed on the retry.
 
@@ -50,7 +51,7 @@ Cumulative OpenRouter usage on this key after these runs is about **$2.45**, inc
 
 ## Quickstart
 
-Python 3.11+. Aider is the worker (`aider` on `PATH`, or `.venv-aider/bin/aider`). Set `OPENROUTER_API_KEY` in the environment; never commit it or print it.
+Python 3.11+. The default worker is Grok Build (`grok` on `PATH`, custom model in `~/.grok/config.toml`, see `evals/compare/grok-config.toml`: 32k output cap). Choose Aider again with `--worker aider` or `ROOP_WORKER=aider` (`aider` on `PATH`, or `.venv-aider/bin/aider`). Set `OPENROUTER_API_KEY` in the environment; never commit it or print it.
 
 The measured loop lives on the `roop-measure` branch ([draft PR #9](https://github.com/Minseongkimm/roop/pull/9)). `main` is behind.
 
@@ -106,7 +107,7 @@ roop night --dry-run --project /path/to/app --db /path/to/app/.agent/roop-tasks.
 
 ```text
 src/roop/
-  engines/          # retry loop, Aider worker, feedback, lessons, rules
+  engines/          # retry loop, Grok Build / Aider workers, feedback, lessons, rules
   eval/             # suites, overnight runner, morning report
   orchestrator/     # task queue + tick loop
   verifier/         # deterministic checks

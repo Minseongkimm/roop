@@ -9,12 +9,18 @@ if [ -z "${OPENROUTER_API_KEY:-}" ]; then
 fi
 echo "OPENROUTER_API_KEY is set"
 
-if [ -x .venv-aider/bin/aider ]; then
-  echo "aider is available"
-elif command -v aider >/dev/null 2>&1; then
-  echo "aider is available"
+# Default worker is Grok Build; Aider only when --worker aider / ROOP_WORKER=aider is requested.
+if [ "${ROOP_WORKER:-grok}" = "aider" ] || [[ " $* " == *" --worker aider "* ]]; then
+  if [ -x .venv-aider/bin/aider ] || command -v aider >/dev/null 2>&1; then
+    echo "worker: aider (available)"
+  else
+    echo "aider is missing" >&2
+    exit 1
+  fi
+elif command -v grok >/dev/null 2>&1 || [ -x "$HOME/.local/bin/grok" ]; then
+  echo "worker: grok (available)"
 else
-  echo "aider is missing" >&2
+  echo "grok is missing (install: curl -fsSL https://x.ai/cli/install.sh | bash)" >&2
   exit 1
 fi
 
