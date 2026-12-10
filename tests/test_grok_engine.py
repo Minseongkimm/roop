@@ -20,7 +20,11 @@ def test_command_is_headless_with_turn_limit(tmp_path: Path) -> None:
     assert cmd[:2] == ["grok", "-p"]
     assert cmd[cmd.index("--max-turns") + 1] == "7"
     assert cmd[cmd.index("-m") + 1] == "qwen4-or"
-    assert "web_search" in cmd[cmd.index("--disallowed-tools") + 1]
+    denied = cmd[cmd.index("--disallowed-tools") + 1]
+    assert "web_search" in denied and "Agent" in denied
+    assert "--no-subagents" in cmd
+    assert cmd[cmd.index("--effort") + 1] == "low"
+    assert "Out of scope" in cmd[2] and "Done = this test command passes" in cmd[2]
 
 
 def test_parse_result_prices_tokens() -> None:

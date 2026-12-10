@@ -23,3 +23,10 @@ api_backend = "chat_completions"
 temperature = 0.0
 context_window = 128000
 max_completion_tokens = 32768
+
+# Add inside [model.qwen4-or] so Grok Build forwards --effort to this custom model
+# (without it the debug log shows reasoning_effort: None and --effort low is ignored).
+# reasoning_efforts = [
+#   { id = "low", value = "low", label = "Low" },
+#   { id = "high", value = "high", label = "High" },
+# ]

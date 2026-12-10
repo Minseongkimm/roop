@@ -25,7 +25,8 @@ from roop.engines.base import EngineGeneration, EngineRequest
 from roop.engines.usage import AttemptUsage, price_per_token
 
 DEFAULT_MAX_TURNS: int = 25
-DENIED_TOOLS: str = "web_search,web_fetch"
+DENIED_TOOLS: str = "web_search,web_fetch,Agent"
+DEFAULT_EFFORT: str = "low"
 
 
 def default_grok_binary() -> str:
@@ -35,13 +36,18 @@ def default_grok_binary() -> str:
     return shutil.which("grok") or os.path.expanduser("~/.local/bin/grok")
 
 
-def build_grok_command(request: EngineRequest, *, binary: str, model: str, max_turns: int) -> list[str]:
-    files: str = ", ".join(request.editable_files)
+def build_grok_command(
+    request: EngineRequest, *, binary: str, model: str, max_turns: int, effort: str = DEFAULT_EFFORT
+) -> list[str]:
+    # Fixed rules live in ~/.grok/rules (loaded in headless runs); the prompt keeps only the
+    # task-specific parts: what to change (+ feedback), which files, out of scope, done.
     prompt: str = (
         f"{request.prompt}\n\n"
-        f"Edit only these files: {files}. Do not create or modify tests. "
-        "Make the change directly, keep it minimal, then stop."
+        "Out of scope: tests and every file not listed above. Do not leave scratch files "
+        "(for example CSV files made while testing) in the project; delete them before you finish.\n"
+        f"Done = this test command passes: {request.test_command}"
     )
+    effort_args: list[str] = ["--effort", effort] if effort else []
     return [
         binary,
         "-p",
@@ -57,6 +63,8 @@ def build_grok_command(request: EngineRequest, *, binary: str, model: str, max_t
         str(max_turns),
         "--disallowed-tools",
         DENIED_TOOLS,
+        "--no-subagents",
+        *effort_args,
         "--no-auto-update",
     ]
 
@@ -114,6 +122,7 @@ class GrokBuildEngine:
         binary: str | None = None,
         timeout_seconds: float = 600.0,
         max_turns: int = DEFAULT_MAX_TURNS,
+        effort: str = DEFAULT_EFFORT,
         runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     ) -> None:
         self._model: str = model
@@ -121,13 +130,14 @@ class GrokBuildEngine:
         self._binary: str = binary or default_grok_binary()
         self._timeout: float = timeout_seconds
         self._max_turns: int = max_turns
+        self._effort: str = effort
         self._runner = runner or run_process_group
         self.name = f"grok:{price_model}"
 
     def generate(self, request: EngineRequest) -> EngineGeneration:
         before: dict[str, bytes] = _ensure_editable_files(request)
         command: list[str] = build_grok_command(
-            request, binary=self._binary, model=self._model, max_turns=self._max_turns
+            request, binary=self._binary, model=self._model, max_turns=self._max_turns, effort=self._effort
         )
         empty: AttemptUsage = AttemptUsage(model=self._price_model)
         try:

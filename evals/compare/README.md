@@ -24,3 +24,22 @@ Notes:
 ## Full 30-task run (Grok Build, 32k cap)
 
 30/30 passed, 28/30 first try, avg 110s/task, cost ~$0.42 (OpenRouter /key delta). Aider baseline: 26/30, 18/30 first try. Retries: recurring-expand (build, 2 attempts), import-legacy (scope+format, 3 attempts).
+
+## Grok Build tips re-measure (same 5 tasks, 3 attempts, no lessons/rules)
+
+Tips: fixed rules in `~/.grok/rules/roop-worker.md` (repo copy `config/grok-rules/`, confirmed loaded by `grok inspect`),
+4-part prompt (what / files / out of scope / done = test command), `--no-subagents` + Agent tool denied,
+`--effort low`.
+
+| Run | Passed | First try | Wall time | Cost (key delta) | Avg input tok/task | Avg output tok/task | Avg model turns/task |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Baseline (32k cap) | 5/5 | 5/5 | 5m18s (64s/task) | $0.046 | 221k | 14.9k | 12.2 |
+| Tips run 1 | 4/5 | 4/5 | 14m40s (126s/task) | ~$0.069 | 221k | 23.2k | ~14 |
+| Tips run 2 (after fix) | 5/5 | 5/5 | 1m54s (22s/task) | ~$0.030 | 132k | 3.3k | 8.8 |
+
+Run 1 failed import-legacy: the golden test writes `legacy.csv` into the project root, and Roop treats that stray file as a
+scope violation. The new rule "Done means the test command passes. Run it before you finish" pushed the worker to run the
+tests itself. The same stray file also cost the 30-task run one attempt. Fix: dropped that sentence and added "do not leave
+scratch files" to the out-of-scope line. `--effort low` needs the `reasoning_efforts` list in the model config (added to the
+box config); without it the flag is ignored. Costs include ~$0.002 of effort probes. Whole experiment ~$0.10 of $0.15.
+n=5, one run each: indicative only.
