@@ -43,3 +43,7 @@ tests itself. The same stray file also cost the 30-task run one attempt. Fix: dr
 scratch files" to the out-of-scope line. `--effort low` needs the `reasoning_efforts` list in the model config (added to the
 box config); without it the flag is ignored. Costs include ~$0.002 of effort probes. Whole experiment ~$0.10 of $0.15.
 n=5, one run each: indicative only.
+
+## Full 30-task run with tips (d26be8b)
+
+30/30 passed, 29/30 first try, avg 68s/task, cost ~$0.26 (OpenRouter /key delta). Baseline grok30: 30/30, 28/30, 110s, $0.42. Retry: coupon-stack (format, 2 attempts).
