@@ -1,0 +1,26 @@
+route: base api:qwen/qwen4-35b-a3b | no fallback
+caps: attempts=3 timeout=600s fallback_timeout=180s max_usd=0.3
+  email-normalize attempt 1 [openai/qwen/qwen4-35b-a3b] pass (27s) tokens=2500/2300 cache=0 usd=0.000391
+  waitlist-promote attempt 1 [openai/qwen/qwen4-35b-a3b] format (8s) tokens=2500/375 cache=0 usd=0.000114 patterns=other
+  waitlist-promote attempt 2 [openai/qwen/qwen4-35b-a3b] exception (39s) tokens=5300/4300 cache=0 usd=0.000746 patterns=unhandled_error,oversized_rewrite
+  waitlist-promote attempt 3 [openai/qwen/qwen4-35b-a3b] pass (30s) tokens=3700/2400 cache=0 usd=0.000434
+  audit-fields attempt 1 [openai/qwen/qwen4-35b-a3b] format (10s) tokens=2400/453 cache=0 usd=0.000123 patterns=other
+  audit-fields attempt 2 [openai/qwen/qwen4-35b-a3b] exception (96s) tokens=5200/4300 cache=0 usd=0.000744 patterns=wrong_exception,oversized_rewrite
+  audit-fields attempt 3 [openai/qwen/qwen4-35b-a3b] exception (23s) tokens=3400/1900 cache=0 usd=0.000355 patterns=wrong_exception
+  refactor-pricing attempt 1 [openai/qwen/qwen4-35b-a3b] assertion (79s) tokens=2700/3500 cache=0 usd=0.000569 patterns=hidden_convention
+  refactor-pricing attempt 2 [openai/qwen/qwen4-35b-a3b] pass (29s) tokens=6700/1100 cache=0 usd=0.000319
+  import-legacy attempt 1 [openai/qwen/qwen4-35b-a3b] build (7s) tokens=1100/407 cache=0 usd=0.000085 patterns=missing_export
+  import-legacy attempt 2 [openai/qwen/qwen4-35b-a3b] assertion (158s) tokens=2800/6000 cache=0 usd=0.000931 patterns=hidden_convention,oversized_rewrite
+  import-legacy attempt 3 [openai/qwen/qwen4-35b-a3b] assertion (99s) tokens=7200/4100 cache=0 usd=0.000763 patterns=hidden_convention,oversized_rewrite
+tasks=5 first-pass 1/5 (20%) | local eventual 3/5 (60%) | eventual incl. API 3/5 (60%) | escalated 0 solved 0 | avg local attempts 2.40
+failure kinds: assertion 3, exception 3, format 2, build 1
+PASS	email-normalize	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+PASS	waitlist-promote	first=0	local=1	api=0	attempts=3	stop=pass	kinds=format,exception
+FAIL	audit-fields	first=0	local=0	api=0	attempts=3	stop=attempt_cap	kinds=format,exception,exception
+PASS	refactor-pricing	first=0	local=1	api=0	attempts=2	stop=pass	kinds=assertion
+FAIL	import-legacy	first=0	local=0	api=0	attempts=3	stop=attempt_cap	kinds=build,assertion,assertion
+tasks=5 workspace=/home/box/roop-runs/cmp/aider
+
+real	10m7.393s
+user	1m6.059s
+sys	0m17.667s

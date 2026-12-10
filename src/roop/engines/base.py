@@ -25,6 +25,14 @@ class EngineGeneration:
     format_ok: bool
     format_error: str = ""
     raw_output: str = ""
+    model: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    provider_cost_usd: float = 0.0
+    cache_cost_usd: float = 0.0
+    cost_usd: float = 0.0
+    infra_event: str = ""  # e.g. "api_stall": the worker went silent and was killed (not a code failure)
 
 
 class CodingEngine(Protocol):

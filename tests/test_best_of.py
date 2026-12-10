@@ -168,9 +168,9 @@ def test_locked_path_change_is_rejected_and_restored(tmp_path: Path) -> None:
     assert not (tmp_path / "src" / "ok.py").exists()
 
 
-def test_aider_history_files_are_not_locked_paths(tmp_path: Path) -> None:
+def test_worker_history_files_are_not_locked_paths(tmp_path: Path) -> None:
     engine = _ScriptedEngine(
-        [{"src/ok.py": "ok\n", ".aider.chat.history.md": "history\n"}]
+        [{"src/ok.py": "ok\n", ".grok-history.md": "history\n"}]
     )
     result = run_best_of(
         engine,

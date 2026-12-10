@@ -15,7 +15,10 @@ from roop.engines.budget import (
     MAX_SECONDS_PER_TASK,
 )
 
-_IGNORED_PARTS: frozenset[str] = frozenset({".agent", ".git", "__pycache__"})
+_IGNORED_PARTS: frozenset[str] = frozenset(
+    {".agent", ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".grok"}
+)
+_IGNORED_SUFFIXES: frozenset[str] = frozenset({".pyc", ".pyo", ".pyd"})
 _TEST_TIMEOUT_SECONDS: float = 60.0
 
 
@@ -214,7 +217,9 @@ def _normalize(path: str) -> str:
 
 
 def _is_ignored(relative: Path) -> bool:
-    """Engine bookkeeping is not a locked project path."""
-    if any(part in _IGNORED_PARTS for part in relative.parts):
+    """Engine bookkeeping and generated files are not locked project paths."""
+    if any(part in _IGNORED_PARTS or part.endswith(".egg-info") for part in relative.parts):
         return True
-    return relative.name.startswith(".aider")
+    if relative.suffix in _IGNORED_SUFFIXES:
+        return True
+    return relative.name.startswith(".grok")

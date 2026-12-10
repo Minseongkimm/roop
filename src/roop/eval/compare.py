@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from roop.engines.aider_engine import AiderEngine
+from roop.engines.grok_engine import GrokBuildEngine
 from roop.engines.base import CodingEngine
 from roop.engines.budget import (
     BEST_OF_TEMPERATURES,
@@ -21,7 +21,7 @@ from roop.eval.best_score import (
     render_best_of_scorecard,
     top_failure_reasons,
 )
-from roop.eval.runner import install_golden_tests
+from roop.eval.runner import install_fixture, install_golden_tests
 from roop.eval.suite import EvalSuite, EvalTask, load_suite
 
 
@@ -29,8 +29,8 @@ def build_engine(name: str) -> CodingEngine:
     key: str = name.strip().lower()
     if key == "roop":
         return RoopEngine()
-    if key == "aider":
-        return AiderEngine()
+    if key == "grok":
+        return GrokBuildEngine()
     raise ValueError(f"unknown engine: {name}")
 
 
@@ -54,6 +54,7 @@ def run_compare(
             continue
         task_dir: Path = workspace / task.id
         task_dir.mkdir(parents=True, exist_ok=True)
+        install_fixture(project_root=task_dir, suite=suite, task=task)
         install_golden_tests(
             project_root=task_dir,
             suite=suite,
