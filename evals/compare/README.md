@@ -20,3 +20,7 @@ Notes:
 - Costs in the per-attempt logs are token-based estimates and undercount about 6x; the table uses the
   OpenRouter `/key` usage delta. n=5: a signal, not a benchmark.
 - Grok Build cannot set OpenRouter provider routing, so "no provider fallback" is not enforced for it.
+
+## Full 30-task run (Grok Build, 32k cap)
+
+30/30 passed, 28/30 first try, avg 110s/task, cost ~$0.42 (OpenRouter /key delta). Aider baseline: 26/30, 18/30 first try. Retries: recurring-expand (build, 2 attempts), import-legacy (scope+format, 3 attempts).
