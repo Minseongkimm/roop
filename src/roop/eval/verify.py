@@ -24,6 +24,9 @@ class VerifyConfig:
     typecheck_command: str = ""
     protected_globs: tuple[str, ...] = ()
     regression_command: str = ""
+    # Blind mode: called around grading so hidden tests exist only while they run.
+    reveal: Callable[[], None] | None = None
+    hide: Callable[[], None] | None = None
 
 
 def verify_edit(
@@ -36,6 +39,29 @@ def verify_edit(
     runner: CommandRunner | None = None,
 ) -> TestRun:
     """Build, typecheck, hidden tests, then existing tests. Scope is checked first."""
+    if config.reveal is None:
+        return _verify_edit(
+            workdir=workdir, test_command=test_command, before=before, touched=touched, config=config, runner=runner
+        )
+    config.reveal()
+    try:
+        return _verify_edit(
+            workdir=workdir, test_command=test_command, before=before, touched=touched, config=config, runner=runner
+        )
+    finally:
+        if config.hide is not None:
+            config.hide()
+
+
+def _verify_edit(
+    *,
+    workdir: Path,
+    test_command: str,
+    before: dict[str, bytes],
+    touched: dict[str, bytes],
+    config: VerifyConfig,
+    runner: CommandRunner | None = None,
+) -> TestRun:
     run: CommandRunner = runner or _run_command
     changed: list[str] = _changed_paths(before, touched)
     scope: str = _scope_problem(changed, config)

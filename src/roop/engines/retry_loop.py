@@ -407,6 +407,7 @@ def run_retry_loop(
     edge_checklist: bool = False,
     stall_retries: int = 1,
     run_id: str = "",
+    before_generate: Callable[[], None] | None = None,
 ) -> RetryResult:
     """Run local attempts with failure-aware prompts, then optional escalation.
 
@@ -497,6 +498,8 @@ def run_retry_loop(
                 workdir=workdir,
                 temperature=temperature,
             )
+            if before_generate is not None:
+                before_generate()  # blind mode: hidden tests must be out of the workdir while the worker runs
             made: EngineGeneration = _generate(current, request)
             retried: int = 0
             while made.infra_event == STALL and retried < max(0, stall_retries):

@@ -78,7 +78,8 @@ def test_retry_eval_installs_v2_fixture_before_the_engine(tmp_path: Path) -> Non
     fixture_service: bytes = (V2_ROOT / "fixture" / "src" / "service.py").read_bytes()
     assert (task_dir / "src" / "service.py").read_bytes() == fixture_service
     assert (task_dir / "src" / "models.py").is_file()
-    assert (task_dir / "tests" / "test_item_validate.py").is_file()
+    # blind mode: the golden test is not in the workdir while the worker runs (nor after)
+    assert not (task_dir / "tests" / "test_item_validate.py").exists()
     assert "item-validate" in (tmp_path / "summary.txt").read_text(encoding="utf-8")
 
 

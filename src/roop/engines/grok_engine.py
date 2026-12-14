@@ -26,6 +26,9 @@ from roop.engines.usage import AttemptUsage, price_per_token
 
 DEFAULT_MAX_TURNS: int = 25
 DENIED_TOOLS: str = "web_search,web_fetch,Agent"
+# Blind eval: kernel-enforced sandbox profile (deny list in $GROK_HOME/sandbox.toml) that hides the
+# golden tests, reference solutions and old run folders from the worker. Empty disables it.
+BLIND_SANDBOX: str = os.environ.get("ROOP_GROK_SANDBOX", "roop-blind")
 DEFAULT_EFFORT: str = "low"
 
 
@@ -66,6 +69,7 @@ def build_grok_command(
         "--no-subagents",
         *effort_args,
         "--no-auto-update",
+        *(["--sandbox", BLIND_SANDBOX] if BLIND_SANDBOX else []),
     ]
 
 

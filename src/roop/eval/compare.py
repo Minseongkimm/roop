@@ -21,6 +21,7 @@ from roop.eval.best_score import (
     render_best_of_scorecard,
     top_failure_reasons,
 )
+from roop.eval.blind import BlindTests
 from roop.eval.runner import install_fixture, install_golden_tests
 from roop.eval.suite import EvalSuite, EvalTask, load_suite
 
@@ -43,6 +44,7 @@ def run_compare(
     difficulty: str | None = None,
     max_generations: int = MAX_GENERATIONS_PER_TASK,
     max_seconds: float = MAX_SECONDS_PER_TASK,
+    blind_tests: bool = True,
 ) -> list[BestOfTaskResult]:
     """Grade each selected task independently. Existing jsonl rows are kept."""
     workspace.mkdir(parents=True, exist_ok=True)
@@ -60,16 +62,27 @@ def run_compare(
             suite=suite,
             task_ids=[task.id],
         )
-        outcome: BestOfResult = run_best_of(
-            engine,
-            prompt=task_prompt(task.description, task.src_files, task.verify_command),
-            editable_files=task.src_files,
-            test_command=task.verify_command,
-            workdir=task_dir,
-            temperatures=BEST_OF_TEMPERATURES,
-            max_generations=max_generations,
-            max_seconds=max_seconds,
-        )
+        blind: BlindTests | None = None
+        if blind_tests and task.golden_test:
+            blind = BlindTests(workdir=task_dir, suite=suite, task_ids=[task.id])
+            blind.hide()
+        try:
+            outcome: BestOfResult = run_best_of(
+                engine,
+                prompt=task_prompt(task.description, task.src_files, task.verify_command),
+                editable_files=task.src_files,
+                test_command=task.verify_command,
+                workdir=task_dir,
+                temperatures=BEST_OF_TEMPERATURES,
+                max_generations=max_generations,
+                max_seconds=max_seconds,
+                reveal=blind.reveal if blind is not None else None,
+                hide=blind.hide if blind is not None else None,
+            )
+        finally:
+            if blind is not None:
+                blind.hide()
+                blind.close()
         result: BestOfTaskResult = _task_result(engine.name, task, outcome)
         done[task.id] = result
         _append_result(results_path, result)

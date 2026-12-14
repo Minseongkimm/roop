@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from roop.engines.retry_loop import (
     run_retry_loop,
 )
 from roop.engines.roop_engine import task_prompt
+from roop.eval.blind import BlindTests, guarded_grader
 from roop.eval.runner import install_fixture, install_golden_tests
 from roop.eval.suite import EvalSuite, EvalTask
 from roop.eval.worktree import ensure_task_worktree
@@ -111,6 +112,7 @@ def run_retry_eval(
     rule_min_occurrences: int = DEFAULT_MIN_OCCURRENCES,
     edge_checklist: bool = False,
     stall_retries: int = 1,
+    blind_tests: bool = True,
 ) -> list[dict[str, object]]:
     """Resumable: tasks already in results.jsonl are skipped.
 
@@ -160,29 +162,47 @@ def run_retry_eval(
         task_dir: Path = ensure_task_worktree(workspace, task.id)
         install_fixture(project_root=task_dir, suite=suite, task=task)
         install_golden_tests(project_root=task_dir, suite=suite, task_ids=[task.id])
-        outcome: RetryResult = run_retry_loop(
-            engine,
-            prompt=task_prompt(task.description, task.src_files, task.verify_command),
-            editable_files=task.src_files,
-            test_command=task.verify_command,
-            workdir=task_dir,
-            max_local_attempts=max_local_attempts,
-            escalation_engine=escalation_engine,
-            escalation_attempts=escalation_attempts,
-            prelude_engine=prelude_engine,
-            prelude_attempts=prelude_attempts,
-            max_seconds=max_seconds,
-            checks=_checks_for(task) if verify else None,
-            max_diff_lines=max_diff_lines,
-            max_new_file_lines=max_new_file_lines,
-            lessons=store,
-            task_id=task.id,
-            rules=rule_store,
-            edge_checklist=edge_checklist,
-            stall_retries=stall_retries,
-            run_id=started_at,
-            on_attempt=(lambda record, tid=task.id: on_attempt(tid, record)) if on_attempt else None,
-        )
+        # Blind mode (default): the worker never sees the golden tests; they are put back only to grade.
+        blind: BlindTests | None = None
+        checks = _checks_for(task) if verify else None
+        grader = None
+        if blind_tests and task.golden_test:
+            blind = BlindTests(workdir=task_dir, suite=suite, task_ids=[task.id])
+            blind.hide()
+            if checks is not None:
+                checks = replace(checks, reveal=blind.reveal, hide=blind.hide)
+            else:
+                grader = guarded_grader(blind, None)
+        try:
+            outcome: RetryResult = run_retry_loop(
+                engine,
+                prompt=task_prompt(task.description, task.src_files, task.verify_command),
+                editable_files=task.src_files,
+                test_command=task.verify_command,
+                workdir=task_dir,
+                max_local_attempts=max_local_attempts,
+                escalation_engine=escalation_engine,
+                escalation_attempts=escalation_attempts,
+                prelude_engine=prelude_engine,
+                prelude_attempts=prelude_attempts,
+                max_seconds=max_seconds,
+                checks=checks,
+                max_diff_lines=max_diff_lines,
+                max_new_file_lines=max_new_file_lines,
+                lessons=store,
+                task_id=task.id,
+                rules=rule_store,
+                edge_checklist=edge_checklist,
+                stall_retries=stall_retries,
+                run_id=started_at,
+                on_attempt=(lambda record, tid=task.id: on_attempt(tid, record)) if on_attempt else None,
+                grader=grader,
+                before_generate=blind.hide if blind is not None else None,
+            )
+        finally:
+            if blind is not None:
+                blind.hide()
+                blind.close()
         row: dict[str, object] = result_row(engine.name, task, outcome)
         done[task.id] = row
         spent += float(outcome.cost_usd)

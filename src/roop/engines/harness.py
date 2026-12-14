@@ -52,6 +52,8 @@ def run_best_of(
     max_generations: int = MAX_GENERATIONS_PER_TASK,
     max_seconds: float = MAX_SECONDS_PER_TASK,
     clock: Callable[[], float] | None = None,
+    reveal: Callable[[], None] | None = None,
+    hide: Callable[[], None] | None = None,
 ) -> BestOfResult:
     """Try independent temperatures and keep the first sample that passes."""
     now: Callable[[], float] = clock or time.monotonic
@@ -102,7 +104,13 @@ def run_best_of(
                 )
             )
             continue
-        passed, reason = _grade(workdir, test_command, generation)
+        if reveal is not None:
+            reveal()
+        try:
+            passed, reason = _grade(workdir, test_command, generation)
+        finally:
+            if hide is not None:
+                hide()
         samples.append(
             SampleResult(
                 index=index,
