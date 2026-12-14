@@ -1,0 +1,306 @@
+{
+  "name": "roop-eval-v4",
+  "description": "Refactors, vague bug hunts, multi-file features, a performance fix and very hard tasks on a small shop service. Hidden tests live under golden/. Reference solutions are for oracle checks only and are never given to the worker.",
+  "verify_default": "python3 -m unittest discover -s tests -v",
+  "fixture": "fixture",
+  "tasks": [
+    {
+      "id": "extract-money-module",
+      "difficulty": "medium",
+      "category": "refactor",
+      "title": "Extract shared money helpers into src/money.py",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Refactor with no behavior change. pricing.py, shipping.py and reports.py each define their own copy of the half-up rounding helper, and orders.py and reports.py each define a money formatter. Create src/money.py exposing round_half_up(numerator, denominator) and fmt_money(cents), make pricing, shipping, orders and reports import and use them, and delete every duplicate definition. All current outputs, receipts and error messages must stay identical.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "one shared money module, no duplicate helpers, behavior unchanged",
+      "verify_command": "python3 -m unittest discover -s tests -p test_extract_money_module.py -v",
+      "protected_globs": [
+        "tests/test_extract_money_module.py"
+      ],
+      "golden_test": "golden/tests/test_extract_money_module.py",
+      "split": "heldout",
+      "src_files": [
+        "src/money.py",
+        "src/pricing.py",
+        "src/shipping.py",
+        "src/orders.py",
+        "src/reports.py"
+      ]
+    },
+    {
+      "id": "shared-quantity-check",
+      "difficulty": "medium",
+      "category": "refactor",
+      "title": "Replace copy-pasted quantity validation with one helper",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Refactor with no behavior change. The same quantity validation block (an isinstance check that raises ValueError('quantity must be a positive integer')) is copy-pasted in Catalog.reserve and twice in orders.py. Add src/validation.py with check_quantity(qty) that returns the quantity or raises that same ValueError, and use it in all three places so the message and the isinstance test appear only once in the whole of src/.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "single shared quantity check, behavior unchanged",
+      "verify_command": "python3 -m unittest discover -s tests -p test_shared_quantity_check.py -v",
+      "protected_globs": [
+        "tests/test_shared_quantity_check.py"
+      ],
+      "golden_test": "golden/tests/test_shared_quantity_check.py",
+      "split": "heldout",
+      "src_files": [
+        "src/validation.py",
+        "src/catalog.py",
+        "src/orders.py"
+      ]
+    },
+    {
+      "id": "dedupe-report-totals",
+      "difficulty": "medium",
+      "category": "refactor",
+      "title": "Replace three copies of the grouping loop with a shared helper",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Refactor with no behavior change, only in reports.py. daily_totals, product_totals and customer_totals repeat the same loop (skip cancelled orders, add amounts per key, return a dict sorted by key). Add a public helper group_totals(orders, pairs) where pairs(order) returns an iterable of (key, amount) pairs for that order, and rewrite the three functions as one-line calls to it so none of them contains its own loop.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "shared group_totals helper, three reports delegate to it",
+      "verify_command": "python3 -m unittest discover -s tests -p test_dedupe_report_totals.py -v",
+      "protected_globs": [
+        "tests/test_dedupe_report_totals.py"
+      ],
+      "golden_test": "golden/tests/test_dedupe_report_totals.py",
+      "split": "heldout",
+      "src_files": [
+        "src/reports.py"
+      ]
+    },
+    {
+      "id": "rename-customer-id",
+      "difficulty": "medium",
+      "category": "refactor",
+      "title": "Rename cust_id to customer_id across the code base",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Refactor with no behavior change. Rename the identifier cust_id to customer_id everywhere: the Customer and Order fields, every function and method parameter (so keyword calls like place_order(customer_id=..., items=...) and CustomerRegistry.add(customer_id=...) work), local variables and report code. The string 'cust_id' must not appear anywhere in src/ afterwards.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "cust_id fully renamed, keyword calls work, behavior unchanged",
+      "verify_command": "python3 -m unittest discover -s tests -p test_rename_customer_id.py -v",
+      "protected_globs": [
+        "tests/test_rename_customer_id.py"
+      ],
+      "golden_test": "golden/tests/test_rename_customer_id.py",
+      "split": "heldout",
+      "src_files": [
+        "src/models.py",
+        "src/customers.py",
+        "src/orders.py",
+        "src/reports.py"
+      ]
+    },
+    {
+      "id": "bug-stock-leak",
+      "difficulty": "medium",
+      "category": "bug",
+      "title": "Failed orders leave stock missing",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Bug report: after some orders are rejected, products show less stock than they should, and order numbers sometimes skip. Find the cause and fix it so that any order that is rejected (for any reason) leaves the system exactly as it was before the call: stock, loyalty points and the order list. Successful orders must behave as before.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "rejected orders leave stock, points and order ids untouched",
+      "verify_command": "python3 -m unittest discover -s tests -p test_bug_stock_leak.py -v",
+      "protected_globs": [
+        "tests/test_bug_stock_leak.py"
+      ],
+      "golden_test": "golden/tests/test_bug_stock_leak.py",
+      "split": "heldout",
+      "src_files": [
+        "src/orders.py",
+        "src/catalog.py"
+      ]
+    },
+    {
+      "id": "split-place-order",
+      "difficulty": "hard",
+      "category": "refactor",
+      "title": "Split the place_order god function",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Refactor with no behavior change, only in orders.py. OrderService.place_order does everything in one long method. Split it into small, well named helper methods so that place_order itself is at most 25 lines (from its def line to its last line, blank lines and comments included), no function in orders.py is longer than 30 lines, and orders.py ends up with at least three more functions than it has now. Do not change any result, error message or call signature.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "place_order <= 25 lines, no function over 30 lines, behavior unchanged",
+      "verify_command": "python3 -m unittest discover -s tests -p test_split_place_order.py -v",
+      "protected_globs": [
+        "tests/test_split_place_order.py"
+      ],
+      "golden_test": "golden/tests/test_split_place_order.py",
+      "split": "heldout",
+      "src_files": [
+        "src/orders.py"
+      ]
+    },
+    {
+      "id": "extract-receipt-module",
+      "difficulty": "hard",
+      "category": "refactor",
+      "title": "Move receipt rendering out of OrderService",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Refactor with no behavior change. Move the receipt text rendering out of OrderService into a new module src/receipt.py exposing render_receipt(order) -> str. OrderService.receipt(order_id) must keep working by delegating to it. orders.py must no longer contain any receipt formatting (no 'Subtotal:', 'Total:' etc.) and must no longer define its own money formatter: receipt.py must reuse the existing formatter from reports.py instead of copying it, and importing src.receipt on its own must not create an import cycle with src.orders. Receipt text must stay byte-identical.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "receipt rendering lives in src/receipt.py, no duplicate formatter, no import cycle",
+      "verify_command": "python3 -m unittest discover -s tests -p test_extract_receipt_module.py -v",
+      "protected_globs": [
+        "tests/test_extract_receipt_module.py"
+      ],
+      "golden_test": "golden/tests/test_extract_receipt_module.py",
+      "split": "heldout",
+      "src_files": [
+        "src/receipt.py",
+        "src/orders.py",
+        "src/reports.py"
+      ]
+    },
+    {
+      "id": "bug-refund-rounding",
+      "difficulty": "hard",
+      "category": "bug",
+      "title": "Partial refunds are off by cents and do not add up",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Bug report: support says partial refunds are a few cents off, customers can get back more than they paid, and returning everything piece by piece never adds up to what was paid. Find and fix the cause in OrderService.refund. Rules: a refund is proportional to what the customer actually paid for the returned units (the order discount applies to goods pro rata to line amounts, tax is included, shipping is never refunded), within one cent per call; returning everything, in one call or in many, refunds exactly the order total minus shipping and then marks the order 'refunded'; returning more units of a product than were bought raises ValueError('cannot refund more than purchased') and changes nothing (no stock, no counters). Keep the other error messages and the statuses 'placed' and 'partially_refunded' as they are.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "refunds are fair, exact in total, and bounded by what was bought",
+      "verify_command": "python3 -m unittest discover -s tests -p test_bug_refund_rounding.py -v",
+      "protected_globs": [
+        "tests/test_bug_refund_rounding.py"
+      ],
+      "golden_test": "golden/tests/test_bug_refund_rounding.py",
+      "split": "heldout",
+      "src_files": [
+        "src/orders.py"
+      ]
+    },
+    {
+      "id": "bug-loyalty-points",
+      "difficulty": "hard",
+      "category": "bug",
+      "title": "Loyalty points are wrong",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Bug report: customers complain about loyalty points. They earn points on money they did not pay, gold and silver members do not get their bonus, and points from cancelled orders are kept. Find and fix it. Rules: points for an order = goods actually paid (subtotal minus all discounts; tax and shipping never count) in cents times the tier percentage (basic 100, silver 150, gold 200) divided by 10000, rounded down; Order.points_earned records it and the customer balance grows by it. Cancelling an order takes its points back, but a balance never goes below 0.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "points follow paid goods and tier, cancel revokes them, balance floor 0",
+      "verify_command": "python3 -m unittest discover -s tests -p test_bug_loyalty_points.py -v",
+      "protected_globs": [
+        "tests/test_bug_loyalty_points.py"
+      ],
+      "golden_test": "golden/tests/test_bug_loyalty_points.py",
+      "split": "heldout",
+      "src_files": [
+        "src/orders.py",
+        "src/customers.py"
+      ]
+    },
+    {
+      "id": "perf-top-customers",
+      "difficulty": "hard",
+      "category": "perf",
+      "title": "top_customers is far too slow on big data",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Performance bug in reports.py: top_customers takes many seconds on a large order list. It must give exactly the same results as now (cancelled orders ignored, sorted by total descending then customer id, at most n entries, n=0 gives an empty list) but finish well under one second for 30,000 orders from 4,000 customers. Keep the other report functions correct and fast too.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "same results, under 1s on 30k orders",
+      "verify_command": "python3 -m unittest discover -s tests -p test_perf_top_customers.py -v",
+      "protected_globs": [
+        "tests/test_perf_top_customers.py"
+      ],
+      "golden_test": "golden/tests/test_perf_top_customers.py",
+      "split": "heldout",
+      "src_files": [
+        "src/reports.py"
+      ]
+    },
+    {
+      "id": "feature-backorders",
+      "difficulty": "hard",
+      "category": "feature",
+      "title": "Allow backorders on selected products",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Feature: products can be sold beyond their stock. Product gets backorder_limit: int = 0 (most units that may be backordered in total) and backordered: int = 0 (units currently owed); OrderLine gets backordered: int = 0. Catalog.reserve(sku, qty) now returns how many of the units were backordered: units come from stock first, the rest are backordered; if that would exceed the product's backorder_limit it raises ValueError('out of stock') and changes nothing. Catalog.release(sku, qty, backordered=0) puts qty - backordered back into stock and reduces the product's backordered count by backordered. In place_order each line records its backordered units, shipping weight counts only units that were in stock, and an order with any backordered unit has status 'backordered' (otherwise 'placed'). cancel_order accepts 'placed' and 'backordered' orders and releases each line with its backordered count. Receipt lines with backordered units end with ' [N backordered]'. Add reports.backorder_totals(orders): a dict of sku to backordered units over non-cancelled orders, sorted by sku. Everything else is unchanged.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "backorder support across models, catalog, orders and reports",
+      "verify_command": "python3 -m unittest discover -s tests -p test_feature_backorders.py -v",
+      "protected_globs": [
+        "tests/test_feature_backorders.py"
+      ],
+      "golden_test": "golden/tests/test_feature_backorders.py",
+      "split": "heldout",
+      "src_files": [
+        "src/models.py",
+        "src/catalog.py",
+        "src/orders.py",
+        "src/reports.py"
+      ]
+    },
+    {
+      "id": "feature-bundles",
+      "difficulty": "hard",
+      "category": "feature",
+      "title": "Sell product bundles made of other products",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Feature: bundles. Product gets components: tuple[tuple[str, int], ...] = () (component sku and units needed, sorted by sku). Add Catalog.add_bundle(sku, name, components, price_cents) where components is a dict of sku to units: it registers and returns a Product whose price is price_cents, whose weight_g is the sum of its components' weights, taxable=True, stock 0 (unused) and the sorted components tuple. It raises ValueError('duplicate product') for an existing sku, ValueError('empty bundle') for no components, ValueError('unknown product') for an unknown component, ValueError('nested bundle') if a component is itself a bundle and ValueError('quantity must be a positive integer') for a bad unit count, and registers nothing when it fails. Catalog.stock(bundle) is the number of complete bundles that the components allow. Catalog.reserve(bundle, qty) takes qty times each component from stock all-or-nothing (ValueError('out of stock') and no change if any component is short); Catalog.release gives the components back. Bundles are then orderable and cancellable with place_order/cancel_order as normal products (receipt shows the bundle sku, not its components). Add reports.component_totals(orders, catalog): dict of component sku to units consumed by non-cancelled orders, bundle lines expanded, plain lines counted as themselves, sorted by sku.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "bundles work across models, catalog, orders and reports",
+      "verify_command": "python3 -m unittest discover -s tests -p test_feature_bundles.py -v",
+      "protected_globs": [
+        "tests/test_feature_bundles.py"
+      ],
+      "golden_test": "golden/tests/test_feature_bundles.py",
+      "split": "heldout",
+      "src_files": [
+        "src/models.py",
+        "src/catalog.py",
+        "src/orders.py",
+        "src/reports.py"
+      ]
+    },
+    {
+      "id": "tax-allocation",
+      "difficulty": "hard",
+      "category": "expert",
+      "title": "Allocate discounts per line before tax and refund from per-line amounts",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. New money rules. (1) pricing.allocate(total, weights) -> list[int] splits total across weights by the largest-remainder method: each part starts at floor(total*w/sum(weights)), then the leftover cents go one each to the parts with the largest fractional remainders (total*w % sum(weights)), ties to the earlier index; total 0 gives all zeros; a zero weight sum with a positive total raises ValueError('no weights'). (2) OrderLine gets discount_cents and tax_cents (default 0). place_order spreads the order discount over the lines with allocate(discount, line amounts), and each taxable line's tax is line_tax of its net amount (line_cents - discount_cents); order.tax is the sum of the line taxes (untaxed lines have 0). Totals otherwise as before. (3) refund works from what each line paid, paid = line_cents - discount_cents + tax_cents: after r of q units are returned the line has refunded paid if r == q, else paid*r//q (integer floor); a call refunds the sum over its lines of the new minus the old cumulative amount. Returning more of a product than was bought raises ValueError('cannot refund more than purchased') before anything changes. The order becomes 'refunded' when every unit is back, else 'partially_refunded'; a full return in any number of calls refunds exactly total minus shipping. (4) Add reports.tax_by_day(orders): day to the sum of order.tax over non-cancelled orders, sorted by day.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "largest-remainder allocation, per-line tax on net amounts, exact per-line refunds",
+      "verify_command": "python3 -m unittest discover -s tests -p test_tax_allocation.py -v",
+      "protected_globs": [
+        "tests/test_tax_allocation.py"
+      ],
+      "golden_test": "golden/tests/test_tax_allocation.py",
+      "split": "heldout",
+      "src_files": [
+        "src/models.py",
+        "src/pricing.py",
+        "src/orders.py",
+        "src/reports.py"
+      ]
+    },
+    {
+      "id": "multi-currency",
+      "difficulty": "hard",
+      "category": "expert",
+      "title": "Orders in several currencies",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Feature: multi-currency orders, all integer math with half-up rounding (x.5 rounds up). New module src/currency.py: convert(usd_cents, rate) where rate is a (numerator, denominator) pair, returning round-half-up(usd_cents*numerator/denominator); and format_money(cents, currency) giving '$12.34' for USD, '\\u20ac12.34' for EUR and '\\u20a91234' for KRW (KRW has no decimals and no separators), a leading '-' for negatives, and ValueError('unknown currency') otherwise. OrderService(catalog, customers, rates=None) takes a dict of currency to rate (USD is always (1,1)). place_order gets a last keyword parameter currency='USD'; an unknown currency raises ValueError('unknown currency') before any stock is reserved. In a foreign currency each product's unit price is convert(price_cents, rate) and line amount = unit*qty; the tier discount and coupon are computed on those converted amounts (coupon FIVE is worth convert(500, rate), still capped by the amount); tax stays 8% per line of the converted line amount; shipping is convert(shipping_cost(weight, zone), rate); free shipping applies when goods after discount are >= convert(10000, rate). Order gets currency. Loyalty points are always computed from the USD prices (sum of price_cents*qty) // 100, never from converted amounts. Receipts format every amount with format_money in the order's currency. reports.revenue_by_currency(orders) gives currency to total over non-cancelled orders sorted by currency; daily_totals(orders, currency='USD') and render_report(orders, currency='USD') only include orders in that currency and format with format_money. USD behavior must stay identical.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "multi-currency pricing, receipts and reports with exact integer math",
+      "verify_command": "python3 -m unittest discover -s tests -p test_multi_currency.py -v",
+      "protected_globs": [
+        "tests/test_multi_currency.py"
+      ],
+      "golden_test": "golden/tests/test_multi_currency.py",
+      "split": "heldout",
+      "src_files": [
+        "src/currency.py",
+        "src/models.py",
+        "src/pricing.py",
+        "src/orders.py",
+        "src/reports.py"
+      ]
+    },
+    {
+      "id": "order-amend",
+      "difficulty": "hard",
+      "category": "expert",
+      "title": "Amend a placed order atomically",
+      "description": "The project is a small in-memory shop service under src/ (catalog, customers, orders, pricing, shipping, reports). Implement only the source files under src/. Do NOT create or modify tests; hidden tests are already in place. Feature: OrderService.amend_order(order_id, items) replaces the contents of an existing order and returns the same Order object. Only orders with status 'placed' can be amended (ValueError('cannot amend') otherwise; ValueError('unknown order') for a bad id). The new items go through the same validation as place_order (same error messages, 'empty order' for no items); the order's units count as available while checking stock, so raising A from 8 to 10 works when only 2 are left. Prices are recomputed exactly like a brand new place_order with the order's own stored coupon, zone and day and the customer's current tier, so the result equals a fresh order with the same items. Stock follows the change, the customer's points change by (new points - old points_earned) and points_earned is updated. Any failure must leave stock, points and the order completely untouched. Order gets zone (stored at placement), revision (0 at placement, +1 per successful amendment) and history: a list of (revision, total) starting with (0, total) at placement and appended on every amendment. Existing behavior of other methods must not change.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "atomic order amendments priced like a fresh order",
+      "verify_command": "python3 -m unittest discover -s tests -p test_order_amend.py -v",
+      "protected_globs": [
+        "tests/test_order_amend.py"
+      ],
+      "golden_test": "golden/tests/test_order_amend.py",
+      "split": "heldout",
+      "src_files": [
+        "src/models.py",
+        "src/orders.py",
+        "src/customers.py"
+      ]
+    }
+  ]
+}
