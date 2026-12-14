@@ -25,7 +25,14 @@ from roop.engines.base import EngineGeneration, EngineRequest
 from roop.engines.usage import AttemptUsage, price_per_token
 
 DEFAULT_MAX_TURNS: int = 25
-DENIED_TOOLS: str = "web_search,web_fetch,Agent"
+# Tools never called by the worker in the two v4 runs (initial + blind) are denied so their
+# definitions are not resent every turn. Kept: every tool used at least once, plus
+# get_command_or_subagent_output (Grok drops kill_command_or_subagent when it is denied).
+DENIED_TOOLS: str = (
+    "web_search,web_fetch,Agent,monitor,search_tool,use_tool,workflow,"
+    "enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,"
+    "image_gen,image_edit,image_to_video,reference_to_video"
+)
 # Blind eval: kernel-enforced sandbox profile (deny list in $GROK_HOME/sandbox.toml) that hides the
 # golden tests, reference solutions and old run folders from the worker. Empty disables it.
 BLIND_SANDBOX: str = os.environ.get("ROOP_GROK_SANDBOX", "roop-blind")
