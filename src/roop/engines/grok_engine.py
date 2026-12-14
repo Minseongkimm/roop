@@ -35,7 +35,9 @@ DENIED_TOOLS: str = (
 )
 # Blind eval: kernel-enforced sandbox profile (deny list in $GROK_HOME/sandbox.toml) that hides the
 # golden tests, reference solutions and old run folders from the worker. Empty disables it.
-BLIND_SANDBOX: str = os.environ.get("ROOP_GROK_SANDBOX", "roop-blind")
+BLIND_SANDBOX: str = os.environ.get("ROOP_GROK_SANDBOX", "roop-blind-strict")
+# Private temp dir for the sandboxed worker (/tmp is denied: it holds golden-test copies).
+WORKER_TMPDIR: str = "/home/box/roop-worker-tmp"
 DEFAULT_EFFORT: str = "low"
 
 
@@ -53,6 +55,7 @@ def build_grok_command(
     # task-specific parts: what to change (+ feedback), which files, out of scope, done.
     prompt: str = (
         f"{request.prompt}\n\n"
+        "The hidden tests are not available; do not search for them. Implement from the spec.\n"
         "Out of scope: tests and every file not listed above. Do not leave scratch files "
         "(for example CSV files made while testing) in the project; delete them before you finish.\n"
         f"Done = this test command passes: {request.test_command}"
@@ -120,6 +123,13 @@ def parse_grok_result(stdout: str, model: str) -> tuple[AttemptUsage, str]:
     )
 
 
+def worker_env() -> dict[str, str]:
+    env: dict[str, str] = os.environ.copy()
+    if BLIND_SANDBOX and os.path.isdir(WORKER_TMPDIR):
+        env["TMPDIR"] = WORKER_TMPDIR
+    return env
+
+
 class GrokBuildEngine:
     """Run ``grok -p`` once per sample, inside the task's workdir."""
 
@@ -155,7 +165,7 @@ class GrokBuildEngine:
             completed = self._runner(
                 command,
                 cwd=request.workdir,
-                env=os.environ.copy(),
+                env=worker_env(),
                 check=False,
                 capture_output=True,
                 text=True,
