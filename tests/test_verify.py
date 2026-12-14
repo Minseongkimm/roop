@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 from pathlib import Path
 
 from roop.engines.base import EngineGeneration, EngineRequest
@@ -338,3 +339,38 @@ def test_morning_report_from_fixture_results(tmp_path: Path) -> None:
 
 def _ok(command: str, workdir: Path) -> tuple[int, str]:
     return 0, ""
+
+
+def test_ruff_flags_undefined_name_in_changed_file_only(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("def f():\n    return missing_name\n", encoding="utf-8")
+    (tmp_path / "src" / "old.py").write_text("x = other_missing\n", encoding="utf-8")
+    flagged = verify_edit(
+        workdir=tmp_path,
+        test_command="true",
+        before={"src/a.py": b"def f():\n    return 1\n", "src/old.py": b"x = other_missing\n"},
+        touched={"src/a.py": b"def f():\n    return missing_name\n", "src/old.py": b"x = other_missing\n"},
+        config=VerifyConfig(build_command="", typecheck_command=""),
+        runner=_ok,
+    )
+    assert flagged.kind == "build"
+    assert "F821" in flagged.output and "missing_name" in flagged.output
+    assert "other_missing" not in flagged.output
+
+
+def test_ruff_missing_is_skipped_with_warning(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import roop.verifier.report as report
+
+    monkeypatch.setattr(report.importlib.util, "find_spec", lambda name: None)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("def f():\n    return missing_name\n", encoding="utf-8")
+    with pytest.warns(UserWarning, match="ruff"):
+        result = verify_edit(
+            workdir=tmp_path,
+            test_command="true",
+            before={"src/a.py": b"a"},
+            touched={"src/a.py": b"def f():\n    return missing_name\n"},
+            config=VerifyConfig(build_command="", typecheck_command=""),
+            runner=_ok,
+        )
+    assert result.passed

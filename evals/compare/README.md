@@ -47,3 +47,9 @@ n=5, one run each: indicative only.
 ## Full 30-task run with tips (d26be8b)
 
 30/30 passed, 29/30 first try, avg 68s/task, cost ~$0.26 (OpenRouter /key delta). Baseline grok30: 30/30, 28/30, 110s, $0.42. Retry: coupon-stack (format, 2 attempts).
+
+## Trimmed worker rules + ruff lint check (lint30)
+
+Dropped the "edit only editable files" and "keep the change minimal" bullets from `~/.grok/rules/roop-worker.md` (the harness already enforces them). Added a ruff check (`--select E9,F63,F7,F821,F822,F823 --no-cache`) on the .py files each attempt changed, after the build check; failures are fed back as build failures. Same setup as tips30.
+
+30/30 passed, 30/30 first try, avg 13s/task, cost ~$0.144 (OpenRouter /key delta; run_state recorded $0.132 before billing settled). Avg tokens/task: 107k in, 2.0k out (tips30: 154k, 8.2k). Ruff flagged no task. One run, and the speed gap may be provider load, so treat the gain as indicative.

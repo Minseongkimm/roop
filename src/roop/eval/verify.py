@@ -9,6 +9,7 @@ from pathlib import Path
 
 from roop.engines.retry_loop import TestRun, classify_test_failure
 from roop.harness.fs_guard import match_allow_path, split_allow_paths
+from roop.verifier.report import lint_changed
 
 MAX_CHANGED_FILES: int = 8
 DEFAULT_BUILD: str = "python3 -m compileall -q src"
@@ -47,6 +48,9 @@ def verify_edit(
     build: TestRun | None = _command_failure(config.build_command, workdir, run, "build failed")
     if build is not None:
         return build
+    lint: str = lint_changed(workdir, changed)
+    if lint:
+        return TestRun(passed=False, output=f"lint failed (ruff):\n{lint}", kind="build")
     typed: TestRun | None = _command_failure(config.typecheck_command, workdir, run, "typecheck failed")
     if typed is not None:
         return typed
