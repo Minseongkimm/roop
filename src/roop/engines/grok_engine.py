@@ -24,6 +24,7 @@ from roop.engines.proc import (
     run_process_group,
 )
 from roop.engines.base import EngineGeneration, EngineRequest
+from roop.engines.feedback import sanitize_feedback
 from roop.engines.usage import AttemptUsage, price_per_token
 
 DEFAULT_MAX_TURNS: int = 25
@@ -65,7 +66,7 @@ def build_grok_command(
         "The hidden tests are not available; do not search for them. Implement from the spec.\n"
         "Out of scope: tests and every file not listed above. Do not leave scratch files "
         "(for example CSV files made while testing) in the project; delete them before you finish.\n"
-        f"Done = this test command passes: {request.test_command}"
+        f"Done = this test command passes: {sanitize_feedback(request.test_command)}"
     )
     effort_args: list[str] = ["--effort", effort] if effort else []
     return [

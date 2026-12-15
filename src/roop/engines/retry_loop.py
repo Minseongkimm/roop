@@ -31,6 +31,7 @@ from roop.engines.feedback import (
     failing_line,
     failure_blocks,
     failure_cause,
+    sanitize_feedback,
     short_diff,
     targeted_feedback,
 )
@@ -397,7 +398,8 @@ def build_retry_prompt(
     if previous_diff and not fresh_start:
         sections += ["", "Diff of the files on disk now versus the original files:", previous_diff]
     sections += ["", "Failing test output:", last.excerpt or "(no output)"]
-    return "\n".join(sections)
+    # No hidden-test paths, locations or source lines reach the worker.
+    return sanitize_feedback("\n".join(sections))
 
 
 def run_retry_loop(

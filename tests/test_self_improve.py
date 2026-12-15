@@ -69,8 +69,9 @@ def test_retry_prompt_has_failing_test_source_expected_values_and_functions(tmp_
     assert result.local_eventual
     retry = engine.prompts[1]
     assert "Failing test test_sub" in retry
-    assert "spec: sub is 1-based inclusive" in retry  # the test's own source
-    assert "self.assertEqual(sub(5, 3), 3)" in retry
+    # hidden-test source is no longer shown to the worker (retry feedback is sanitized)
+    assert "spec: sub is 1-based inclusive" not in retry
+    assert "self.assertEqual(sub(5, 3), 3)" not in retry
     assert "0 != 3" in retry  # expected vs actual from the traceback tail
     assert "Functions on the failing path: sub (src/calc.py)" in retry
     assert "Change only the function(s) involved" in retry

@@ -229,3 +229,47 @@ def _find_test(
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
                 return text, tree, node
     return None
+
+
+
+# Hidden-test locations: the worker must not be pointed at test files (it hunts for them on retry).
+_TEST_FILE: str = r"(?:test_[\w.-]+|[\w.-]+\.test)\.(?:py|tsx?|jsx?|mjs)"
+_TEST_PATH_RE: re.Pattern[str] = re.compile(r"(?:[\w./@+-]*/)?\b" + _TEST_FILE + r"(?::\d+(?::\d+)?)?")
+_TEST_NAME_RE: re.Pattern[str] = re.compile(_TEST_FILE)
+_NODE_TEST_AT_RE: re.Pattern[str] = re.compile(r"^\s*test at \S+\s*$")
+_NODE_FRAME_RE: re.Pattern[str] = re.compile(r"^\s*at \S")
+_PY_FILE_RE: re.Pattern[str] = re.compile(r'^\s*File "([^"]+)", line \d+')
+_HIDDEN: str = "[hidden test]"
+
+
+def sanitize_feedback(text: str) -> str:
+    """Drop test file paths, file:line locations and test source lines from text shown to the worker.
+
+    Kept: test names, assertion messages, expected vs actual values, frames in non-test files.
+    """
+    out: list[str] = []
+    skip_source: bool = False
+    in_targeted_source: bool = False
+    for line in (text or "").splitlines():
+        if line.startswith("Failing test ") and line.rstrip().endswith(":") and line.strip() != "Failing test output:":
+            in_targeted_source = True  # targeted feedback: the test's own source follows its header
+            out.append(line)
+            continue
+        if in_targeted_source:
+            if line.startswith("Traceback tail:"):
+                in_targeted_source = False
+                out.append(line)
+            continue
+        if _NODE_TEST_AT_RE.match(line) or _NODE_FRAME_RE.match(line):
+            continue
+        frame: re.Match[str] | None = _PY_FILE_RE.match(line)
+        if frame:
+            skip_source = bool(_TEST_NAME_RE.search(frame.group(1)))
+            if skip_source:
+                continue
+        elif skip_source:
+            if not line.strip() or line[:1] in (" ", "\t"):
+                continue  # test source line (and its caret line) under the frame
+            skip_source = False
+        out.append(_TEST_PATH_RE.sub(_HIDDEN, line))
+    return "\n".join(out)
