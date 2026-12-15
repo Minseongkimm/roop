@@ -1,6 +1,6 @@
 # Roop
 
-An overnight coding-loop **harness**. Roop orchestrates the work, [Aider](https://github.com/Aider-AI/aider) writes the patch, and a deterministic test suite decides pass or fail. There is no LLM judge.
+An overnight coding-loop **harness**. Roop orchestrates the work, Grok Build (headless, default worker) writes the patch, and a deterministic test suite decides pass or fail. There is no LLM judge.
 
 Caps: **3 attempts**, **600 seconds** each. The overnight script uses `qwen/qwen4-35b-a3b` on OpenRouter with `--no-fallback`.
 
@@ -9,7 +9,7 @@ Caps: **3 attempts**, **600 seconds** each. The overnight script uses `qwen/qwen
 ```mermaid
 flowchart TD
   T[Task + golden tests] --> R[Roop orchestrator]
-  R -->|prompt, rules, lessons, checklist| W[Aider worker]
+  R -->|prompt, rules, lessons, checklist| W[Grok Build worker]
   W -->|patch in a worktree| V[Verifier: run tests]
   V -->|pass| Done[Accept + record lesson]
   V -->|fail| F[Targeted feedback]
@@ -32,25 +32,41 @@ Every failure is meant to make the next attempt — and later tasks — better, 
 7. **API stall watchdog** — a worker that prints nothing for `--stall-seconds` (default 120) is killed and the attempt is retried once. The stall is logged as `api_stall` and is not counted as an attempt. It is never promoted into a code rule.
 8. **Morning report** — first-pass vs eventual scores, cost, unsolved tasks, new lessons, patterns, promoted rules, and infra events.
 
+## Blind evaluation and worker limits
+
+Since 2026-12-14 the eval runs **blind** by default: the golden tests sit in the worker's workdir only while grading. The Grok Build worker runs in the `roop-blind-strict` sandbox, which lets it read only its task workdir and hides the golden tests, reference solutions, old runs and `/tmp`. The worker is told that the hidden tests are unavailable.
+
+- **Fewer tools** — tools the worker never used are denied, leaving 9 per turn. The first-call prompt dropped from about 10.7k to about 5.0k tokens.
+- **Lint** — changed Python files go through `ruff`; a lint failure counts as a failed attempt and is fed back.
+- **Worker rules** — a short fixed rules file (`config/grok-rules/roop-worker.md`).
+- **No git** — git is denied to the worker; the harness owns the tree.
+- **Retry context** — a retry gets the failure output, the diff already on disk and the file paths.
+- **Sanitized feedback** — hidden-test paths, `file:line` locations and test source are removed from the retry feedback and the shown test command. Test names, assertion messages and expected/actual values stay.
+- **Loop guard** — a retry session stops after 5 turns without an edit, or when the same tool call repeats 3 times. It is restarted fresh at most once, with a summary.
+
 ## Results
 
-Worker: `qwen/qwen4-35b-a3b` via OpenRouter, `--no-fallback`, 3 attempts / 600s. Costs are OpenRouter `/key` usage deltas. Aider logs $0 for this model because it has no price table.
+Worker: `qwen/qwen4-35b-a3b` via OpenRouter, `--no-fallback`, 3 attempts / 600s. Costs are OpenRouter usage deltas.
 
 | Run | Score | First pass | Time | Cost |
 | --- | --- | --- | --- | --- |
-| v3 suite (30 tasks, easy / medium / hard) | **26/30** (87%) | 18/30 (60%) | 38m 32s, **~77s/task** | $0.4633 |
-| The 4 v3 failures, after harness fixes | **4/4** | 1 first try; the rest on attempt 2 | three short reruns | $0.0424 + $0.0335 + $0.0187 |
-| Probe suite (8 varied tasks) | **8/8** | 6/8 | one API stall, then a pass | $0.0145 |
+| v3 suite (30 tasks), Grok Build worker | **30/30** | 28/30 | ~110s/task | $0.42 |
+| v3 suite with trimmed rules + ruff lint | **30/30** | 30/30 | 13s/task | $0.14 |
+| v4 suite (15 harder tasks), blind | **15/15** | 13/15 | 15m 15s, ~61s/task | $0.1304 |
+| saha1, real repo saha_new (refactor, bug, feature) | **5/6** | 5/6 | 34s/task | $0.141 billed, all runs |
+| saha1 after loop guard | **5/6** | 5/6 | 37s/task | $0.072 billed; retry tokens 347k → 100k |
+| saha1 after sanitized feedback (2 runs) | 5/6 | 5/6 | retries ~3 min | $0.088 billed; retry tokens → 31k |
+| saha2, real repo (bug, feature) | **2/2** | 2/2 | — | — |
 
-The feedback loop recovered 8 of the 12 first-pass misses on the v3 suite. The four remaining tasks (`audit-fields`, `refactor-pricing`, `waitlist-promote`, `import-legacy`) were rerun after harness changes (richer feedback, soft guards) and all passed. On the probe, `rate-limiter` missed a boundary and was fixed on attempt 2; `feature-top-words` hung once on the API and passed on the retry.
+On the real repo, bug fixes and feature additions passed on the first try. The refactor (`refactor-list-cache`) passed on the first try in about half of the runs. **No retry ever fixed a failed refactor**: the worker made no useful edit, and after sanitizing, retry responses were cut off at the output limit. The loop guard and sanitizing removed the test hunting and cut retry tokens, but did not raise the pass rate.
 
-Cumulative OpenRouter usage on this key after these runs is about **$2.45**, including earlier experiments. The in-repo test suite is **216** tests.
+Earlier results (v3 with the past Aider worker, the probe suite) are in `docs/HISTORY.md`. The in-repo test suite is **233** tests.
 
-**Caveat:** I authored these eval tasks. This is not a public leaderboard, and Roop has not yet been run overnight on an independent real repository.
+**Caveat:** I authored these eval tasks, including the hidden tests for saha_new. The real-repo sample is small (5 tasks), and Roop has not yet been run overnight on an independent real repository.
 
 ## Quickstart
 
-Python 3.11+. Aider is the worker (`aider` on `PATH`, or `.venv-aider/bin/aider`). Set `OPENROUTER_API_KEY` in the environment; never commit it or print it.
+Python 3.11+. The default worker is Grok Build (`grok` on `PATH`, custom model in `~/.grok/config.toml`, see `evals/compare/grok-config.toml`: 32k output cap). Set `OPENROUTER_API_KEY` in the environment; never commit it or print it.
 
 The measured loop lives on the `roop-measure` branch ([draft PR #9](https://github.com/Minseongkimm/roop/pull/9)). `main` is behind.
 
@@ -61,7 +77,7 @@ git checkout roop-measure
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-make check                  # 216 tests
+make check                  # 233 tests
 ```
 
 Overnight eval (v3 suite, qwen4, no fallback, $5 cap) is `scripts/run-overnight.sh`. For a smaller smoke run:
@@ -106,13 +122,17 @@ roop night --dry-run --project /path/to/app --db /path/to/app/.agent/roop-tasks.
 
 ```text
 src/roop/
-  engines/          # retry loop, Aider worker, feedback, lessons, rules
+  engines/          # retry loop, Grok Build worker, feedback, lessons, rules
   eval/             # suites, overnight runner, morning report
   orchestrator/     # task queue + tick loop
   verifier/         # deterministic checks
   analyze/ context/ executor/ memory/ scheduler/ harness/ adapters/
 evals/v3/           # 30-task suite
+evals/v4/           # 15 harder tasks
+evals/saha1/        # real-repo suite on saha_new (refactor, bug, feature)
+evals/saha2/        # 2 small real-repo tasks
 evals/probe/        # 8-task probe
+config/grok-rules/  # fixed worker rules
 scripts/run-overnight.sh
 ```
 
