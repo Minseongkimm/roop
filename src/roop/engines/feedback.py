@@ -12,6 +12,7 @@ _BLOCK_RE: re.Pattern[str] = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^)]+)\)\s*$
 _FRAME_RE: re.Pattern[str] = re.compile(r'^\s*File "([^"]+)", line (\d+), in (\S+)\s*$', re.MULTILINE)
 _RAN_RE: re.Pattern[str] = re.compile(r"^Ran (\d+) tests?\b", re.MULTILINE)
 _PYTEST_PASSED_RE: re.Pattern[str] = re.compile(r"\b(\d+) passed\b")
+_NODE_PASS_RE: re.Pattern[str] = re.compile(r"^\u2139 pass (\d+)$", re.MULTILINE)  # node --test summary
 _MAX_SOURCE_LINES: int = 30
 
 
@@ -59,7 +60,7 @@ def count_passed(output: str, *, passed: bool = False) -> int:
     if ran:
         total: int = int(ran.group(1))
         return total if passed else max(0, total - len(failure_blocks(text)))
-    pytest_ok: re.Match[str] | None = _PYTEST_PASSED_RE.search(text)
+    pytest_ok: re.Match[str] | None = _PYTEST_PASSED_RE.search(text) or _NODE_PASS_RE.search(text)
     return int(pytest_ok.group(1)) if pytest_ok else 0
 
 

@@ -109,6 +109,7 @@ EXCEPTION_CONTRACT: str = (
     "requires an int. Raise only the exception types named in the spec."
 )
 _FAILED_TEST_RE: re.Pattern[str] = re.compile(r"^(FAIL|ERROR): (\S+) \(([^)]+)\)", re.MULTILINE)
+_NODE_FAILED_RE: re.Pattern[str] = re.compile(r"^\u2716 (.+) \([\d.]+ms\)$", re.MULTILINE)  # node --test
 _BANNER_RE: re.Pattern[str] = re.compile(
     r"^(?:>\s*)?(Detected dumb terminal\b|Model:|Git repo:|Repo-map:|Added .+ to the chat\.)"
 )
@@ -207,7 +208,9 @@ def classify_test_failure(output: str, *, timed_out: bool = False) -> str:
 
 
 def failing_tests(output: str) -> tuple[str, ...]:
-    return tuple(sorted({match.group(2) for match in _FAILED_TEST_RE.finditer(output or "")}))
+    names: set[str] = {match.group(2) for match in _FAILED_TEST_RE.finditer(output or "")}
+    names |= {match.group(1) for match in _NODE_FAILED_RE.finditer(output or "")}
+    return tuple(sorted(names))
 
 
 def strip_worker_banner(text: str) -> str:

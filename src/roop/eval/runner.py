@@ -48,7 +48,8 @@ def install_fixture(*, project_root: Path, suite: EvalSuite, task: EvalTask | No
         if not source.is_dir():
             raise FileNotFoundError(f"fixture missing: {source}")
         for path in source.rglob("*"):
-            if not path.is_file() or "__pycache__" in path.parts:
+            # A real repo as fixture: never copy its .git (the task dir is a git worktree) or node_modules.
+            if not path.is_file() or {"__pycache__", ".git", "node_modules"} & set(path.parts):
                 continue
             relative: Path = path.relative_to(source)
             if relative.parts and relative.parts[0] == "tests":

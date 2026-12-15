@@ -276,3 +276,14 @@ def test_format_feedback_strips_the_worker_banner(tmp_path: Path) -> None:
     assert result.kinds == ("format",)
     assert "Detected dumb terminal" not in excerpt
     assert "no editable file changed" in excerpt
+
+
+def test_node_test_runner_output_is_parsed() -> None:
+    from roop.engines.feedback import count_passed
+
+    out = (
+        "\u2714 a (0.3ms)\n\u2716 chat cache: preview (1.4ms)\n\u2139 tests 3\n\u2139 pass 2\n\u2139 fail 1\n"
+        "\n\u2716 failing tests:\n\n\u2716 chat cache: preview (1.4ms)\n  AssertionError: x\n"
+    )
+    assert failing_tests(out) == ("chat cache: preview",)
+    assert count_passed(out) == 2
