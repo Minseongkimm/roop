@@ -13,7 +13,9 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 
+from roop.engines.loop_guard import LoopGuard, LoopStop, StreamWatcher
 from roop.engines.proc import (
+    WatchStopped,
     _editable_files_changed,
     _ensure_editable_files,
     _output_text,
@@ -39,6 +41,11 @@ BLIND_SANDBOX: str = os.environ.get("ROOP_GROK_SANDBOX", "roop-blind-strict")
 # Private temp dir for the sandboxed worker (/tmp is denied: it holds golden-test copies).
 WORKER_TMPDIR: str = "/home/box/roop-worker-tmp"
 DEFAULT_EFFORT: str = "low"
+# The worker never needs git (the harness owns the tree); git calls only hunted for old
+# history and once hung for 127s. Permission deny rules also hold under --yolo.
+GIT_DENY: str = "Bash(git*) Bash(*&& git*) Bash(*; git*) Bash(*|| git*) Bash(*| git*)"
+# A retry session that the loop guard stops is restarted this many times, fresh, with a summary.
+LOOP_RESTARTS: int = 1
 
 
 def default_grok_binary() -> str:
@@ -71,11 +78,13 @@ def build_grok_command(
         str(request.workdir),
         "--yolo",
         "--output-format",
-        "json",
+        "streaming-json",
         "--max-turns",
         str(max_turns),
         "--disallowed-tools",
         DENIED_TOOLS,
+        "--deny",
+        GIT_DENY,
         "--no-subagents",
         *effort_args,
         "--no-auto-update",
@@ -84,16 +93,36 @@ def build_grok_command(
 
 
 def parse_grok_result(stdout: str, model: str) -> tuple[AttemptUsage, str]:
-    """Return (usage, error). The last JSON object on stdout is the result."""
+    """Return (usage, error). The last JSON object on stdout is the result.
+
+    With streaming-json the last object is the end event; a killed run has none, so its
+    per-call usage events are summed instead.
+    """
     data: dict[str, object] = {}
-    for line in reversed(stdout.strip().splitlines() or [""]):
+    calls: dict[str, int] = {"input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+    lines: list[str] = stdout.strip().splitlines() or [""]
+    for line in lines:
+        if '"type":"usage"' not in line.replace(" ", ""):
+            continue
+        try:
+            event: object = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and isinstance(event.get("usage"), dict):
+            for key in calls:
+                calls[key] += int(event["usage"].get(key) or 0)
+    for line in reversed(lines):
         line = line.strip()
         if line.startswith("{"):
             try:
-                data = json.loads(line)
-                break
+                candidate: object = json.loads(line)
             except ValueError:
                 continue
+            if isinstance(candidate, dict) and candidate.get("type") in ("end", "result", None):
+                data = candidate
+            break
+    if not data and any(calls.values()):
+        data = {"usage": calls, "subtype": "killed"}
     if not data:
         try:
             data = json.loads(stdout)
@@ -108,8 +137,11 @@ def parse_grok_result(stdout: str, model: str) -> tuple[AttemptUsage, str]:
     if prices:
         cost = inp * prices[0] + out * prices[1] + cached * prices[2]
     error: str = ""
+    stop_reason: str = str(data.get("stopReason") or "end_turn")
     if data.get("is_error") or str(data.get("subtype", "success")) != "success":
         error = str(data.get("subtype") or "error")
+    elif stop_reason != "end_turn":
+        error = stop_reason
     return (
         AttemptUsage(
             model=model,
@@ -157,33 +189,91 @@ class GrokBuildEngine:
 
     def generate(self, request: EngineRequest) -> EngineGeneration:
         before: dict[str, bytes] = _ensure_editable_files(request)
-        command: list[str] = build_grok_command(
-            request, binary=self._binary, model=self._model, max_turns=self._max_turns, effort=self._effort
-        )
         empty: AttemptUsage = AttemptUsage(model=self._price_model)
-        try:
-            completed = self._runner(
-                command,
-                cwd=request.workdir,
-                env=worker_env(),
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=self._timeout,
+        total: AttemptUsage = empty
+        current: EngineRequest = request
+        restarts: int = 0
+        stopped: str = ""
+        while True:
+            # Only retries are watched: a first attempt legitimately explores the repo for a while.
+            watcher: StreamWatcher | None = StreamWatcher(LoopGuard()) if request.is_retry else None
+            command: list[str] = build_grok_command(
+                current, binary=self._binary, model=self._model, max_turns=self._max_turns, effort=self._effort
             )
-        except subprocess.TimeoutExpired as exc:
-            _restore_files(request, before)
-            raw: str = _output_text(exc.stdout, exc.stderr)
-            return _generation(False, "timeout", _trim_output(raw), empty)
-        except OSError as exc:
-            return _generation(False, str(exc), "", empty)
+            try:
+                completed = self._runner(
+                    command,
+                    cwd=request.workdir,
+                    env=worker_env(),
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=self._timeout,
+                    **({"watch": watcher} if watcher is not None else {}),
+                )
+            except WatchStopped as exc:
+                usage, _ = parse_grok_result(exc.stdout, self._price_model)
+                total = _add_usage(total, usage)
+                stop: LoopStop | None = watcher.stop if watcher is not None else None
+                stopped = f"loop_stop: {stop.reason} at turn {stop.turn}" if stop else "loop_stop"
+                if restarts >= LOOP_RESTARTS or watcher is None:
+                    raw = _output_text(exc.stdout, exc.stderr)
+                    ok: bool = _editable_files_changed(request, before)
+                    return _generation(ok, "" if ok else stopped, _trim_output(raw), total)
+                restarts += 1
+                current = replace(request, prompt=restart_prompt(request, before, stop, watcher.guard))
+                continue
+            except subprocess.TimeoutExpired as exc:
+                _restore_files(request, before)
+                raw: str = _output_text(exc.stdout, exc.stderr)
+                return _generation(False, "timeout", _trim_output(raw), total)
+            except OSError as exc:
+                return _generation(False, str(exc), "", total)
+            break
         stdout: str = completed.stdout or ""
         raw = _output_text(stdout, completed.stderr or "")
         usage, error = parse_grok_result(stdout, self._price_model)
+        total = _add_usage(total, usage)
+        if stopped:
+            raw = f"[{stopped}; restarted fresh]\n{raw}"
         if not _editable_files_changed(request, before):
             detail: str = error or "no editable file changed"
-            return _generation(False, detail[:300], _trim_output(raw), usage)
-        return _generation(True, "", _trim_output(raw), usage)
+            return _generation(False, detail[:300], _trim_output(raw), total)
+        return _generation(True, "", _trim_output(raw), total)
+
+
+def restart_prompt(
+    request: EngineRequest, before: dict[str, bytes], stop: LoopStop | None, guard: LoopGuard
+) -> str:
+    """Same task + what the stopped session did, so the fresh session does not redo it."""
+    from roop.engines.feedback import short_diff
+
+    now: dict[str, bytes] = {}
+    for relative in request.editable_files:
+        path = request.workdir / relative
+        now[relative] = path.read_bytes() if path.is_file() else b""
+    diff: str = short_diff(before, now, request.editable_files, limit=1500) or "(no file changed)"
+    looked: str = "\n".join(f"- {item}" for item in guard.looked_at[-15:]) or "-"
+    reason: str = stop.reason if stop else "looping"
+    return (
+        f"{request.prompt.rstrip()}\n\n"
+        f"A previous session on this attempt was stopped by the harness ({reason}). "
+        "The files on disk keep what it changed.\n"
+        f"Changed so far in that session:\n{diff}\n"
+        f"Already looked at (do not repeat these searches):\n{looked}\n"
+        "Edit the editable files now to fix the failure above, then run the test command once."
+    )
+
+
+def _add_usage(a: AttemptUsage, b: AttemptUsage) -> AttemptUsage:
+    return replace(
+        a,
+        input_tokens=a.input_tokens + b.input_tokens,
+        output_tokens=a.output_tokens + b.output_tokens,
+        cached_tokens=a.cached_tokens + b.cached_tokens,
+        provider_cost_usd=a.provider_cost_usd + b.provider_cost_usd,
+        cost_usd=a.cost_usd + b.cost_usd,
+    )
 
 
 def _generation(ok: bool, error: str, raw: str, usage: AttemptUsage) -> EngineGeneration:

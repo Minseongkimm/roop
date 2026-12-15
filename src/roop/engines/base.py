@@ -16,6 +16,7 @@ class EngineRequest:
     test_command: str
     workdir: Path
     temperature: float = 0.0
+    is_retry: bool = False  # a later attempt of the same task (the loop guard watches only these)
 
 
 @dataclass(frozen=True, slots=True)

@@ -294,6 +294,19 @@ def run_test_command(workdir: Path, test_command: str, timeout: float = TEST_TIM
     )
 
 
+def attempt_diff(before: dict[str, bytes], after: dict[str, bytes], files: tuple[str, ...], limit: int = 3000) -> str:
+    """Unified diff (1 line of context) of the editable files, with file headers, capped."""
+    lines: list[str] = []
+    for relative in files:
+        old: list[str] = before.get(relative, b"").decode("utf-8", "replace").splitlines()
+        new: list[str] = after.get(relative, b"").decode("utf-8", "replace").splitlines()
+        body: list[str] = [line.rstrip() for line in difflib.unified_diff(old, new, lineterm="", n=1)][2:]
+        if body:
+            lines += [f"--- {relative}", *body]
+    text: str = "\n".join(lines)
+    return text if len(text) <= limit else text[:limit] + "\n...[truncated]"
+
+
 def build_retry_prompt(
     base_prompt: str,
     history: list[AttemptRecord],
@@ -302,6 +315,7 @@ def build_retry_prompt(
     escalation: bool = False,
     focus: AttemptRecord | None = None,
     smaller_note: str = "",
+    previous_diff: str = "",
 ) -> str:
     """First attempt: the spec. Later attempts: spec + failure + attempt log + strategy.
 
@@ -380,6 +394,8 @@ def build_retry_prompt(
             "",
             "A smaller model could not solve this. Solve it fully and carefully.",
         ]
+    if previous_diff and not fresh_start:
+        sections += ["", "Diff of the files on disk now versus the original files:", previous_diff]
     sections += ["", "Failing test output:", last.excerpt or "(no output)"]
     return "\n".join(sections)
 
@@ -481,6 +497,9 @@ def run_retry_loop(
         elif best is not None:
             restore_tree(workdir, snapshots[best])
         focus: AttemptRecord | None = history[best] if best is not None and not fresh else None
+        on_disk_diff: str = (
+            attempt_diff(baseline, snapshots[best], editable_files) if best is not None and not fresh else ""
+        )
         temperature: float = 0.0 if is_escalation else temperatures[min(step, len(temperatures) - 1)]
         before: dict[str, bytes] = snapshot_tree(workdir)
         attempt_started: float = now()
@@ -495,11 +514,13 @@ def run_retry_loop(
                     escalation=is_escalation,
                     focus=focus,
                     smaller_note=note,
+                    previous_diff=on_disk_diff,
                 ),
                 editable_files=editable_files,
                 test_command=test_command,
                 workdir=workdir,
                 temperature=temperature,
+                is_retry=bool(history),
             )
             if before_generate is not None:
                 before_generate()  # blind mode: hidden tests must be out of the workdir while the worker runs

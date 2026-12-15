@@ -23,6 +23,15 @@ class StalledProcess(subprocess.TimeoutExpired):
     """The process was killed because it stopped producing output (not the overall timeout)."""
 
 
+class WatchStopped(Exception):
+    """The ``watch`` callback asked to stop the process (for example the worker was looping)."""
+
+    def __init__(self, stdout: str, stderr: str) -> None:
+        super().__init__("stopped by watch")
+        self.stdout: str = stdout
+        self.stderr: str = stderr
+
+
 def run_process_group(
     command: list[str],
     *,
@@ -34,16 +43,20 @@ def run_process_group(
     text: bool = True,
     check: bool = False,
     stall_timeout: float | None = None,
+    watch: Callable[[bytes], bool] | None = None,
     **_ignored: object,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command with stdin closed. On timeout, kill its process group.
 
     With ``stall_timeout`` the process is also killed (``StalledProcess``) when it prints
-    nothing to stdout or stderr for that many seconds.
+    nothing to stdout or stderr for that many seconds. ``watch`` is polled with the stdout
+    bytes so far; when it returns True the process group is killed (``WatchStopped``).
     """
     del stdin  # always closed; a caller cannot leave the worker waiting on a tty
-    if stall_timeout and stall_timeout > 0 and capture_output:
-        return _run_watched(command, cwd=cwd, env=env, timeout=timeout, stall_timeout=stall_timeout, check=check)
+    if ((stall_timeout and stall_timeout > 0) or watch is not None) and capture_output:
+        return _run_watched(
+            command, cwd=cwd, env=env, timeout=timeout, stall_timeout=stall_timeout or 0.0, check=check, watch=watch
+        )
     proc: subprocess.Popen[str] = subprocess.Popen(
         command,
         cwd=cwd,
@@ -74,6 +87,7 @@ def _run_watched(
     stall_timeout: float,
     check: bool,
     clock: Callable[[], float] = time.monotonic,
+    watch: Callable[[bytes], bool] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Same contract as ``run_process_group`` plus the silence watchdog (bytes are read raw so a
     partial line from a streaming model still counts as activity)."""
@@ -126,7 +140,12 @@ def _run_watched(
             proc.wait()
             out, err = collected()
             raise subprocess.TimeoutExpired(command, timeout, output=out, stderr=err)
-        if now - last[0] >= stall_timeout:
+        if watch is not None and watch(bytes(buffers["out"])):
+            _kill_process_group(proc.pid)
+            proc.wait()
+            out, err = collected()
+            raise WatchStopped(out, err)
+        if stall_timeout > 0 and now - last[0] >= stall_timeout:
             _kill_process_group(proc.pid)
             proc.wait()
             out, err = collected()

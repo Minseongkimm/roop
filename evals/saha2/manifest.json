@@ -1,0 +1,46 @@
+{
+ "name": "roop-eval-saha2",
+ "description": "Two small extra tasks on saha_new (commit 60b4c45) for the loop-guard check. Specs give goal, constraints and done criteria only. Hidden tests under golden/ (node:test via the tsx loader); references are oracle-only and never given to the worker.",
+ "verify_default": "TZ=Asia/Seoul node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs --test tests/*.test.ts",
+ "fixture": "/workspace/saha_new",
+ "tasks": [
+  {
+   "id": "bug-bold-multiline",
+   "difficulty": "easy",
+   "category": "bug",
+   "title": "Bold markup spanning a line break shows raw asterisks",
+   "description": "The project is saha, a React Native + TypeScript fortune-telling/chat app (about 31k lines; app code under src/, Supabase edge functions under supabase/). Implement only the source files listed below. Do NOT create or modify tests; hidden tests are already in place. No npm dependencies are installed, so you cannot run jest or tsc. To run a TypeScript file use: node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs <file.ts> (put scratch files under $TMPDIR and delete them). Bug report: AI answers whose bold text spans a line break (for example '**first line\\nsecond line**') show the raw ** markers in the chat. Goal: removeBoldMarkup in src/utils/text/removeBoldMarkup.ts removes every matched pair of ** markers and keeps the text between them, including when that text spans line breaks. Constraints: an unmatched trailing ** is left as it is; empty input still returns ''; the export name and signature stay unchanged. Done when: the hidden tests pass.",
+   "allow_paths": "src/utils/**",
+   "acceptance_criteria": "matched ** pairs removed across line breaks, unmatched ** kept",
+   "verify_command": "TZ=Asia/Seoul node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs --test tests/test_bug_bold_multiline.test.ts",
+   "protected_globs": [
+    "tests/test_bug_bold_multiline.test.ts",
+    "src/**/__tests__/**"
+   ],
+   "golden_test": "golden/tests/test_bug_bold_multiline.test.ts",
+   "split": "heldout",
+   "src_files": [
+    "src/utils/text/removeBoldMarkup.ts"
+   ]
+  },
+  {
+   "id": "feature-chat-cache-cap",
+   "difficulty": "medium",
+   "category": "feature",
+   "title": "Cap the in-memory chat message cache",
+   "description": "The project is saha, a React Native + TypeScript fortune-telling/chat app (about 31k lines; app code under src/, Supabase edge functions under supabase/). Implement only the source files listed below. Do NOT create or modify tests; hidden tests are already in place. No npm dependencies are installed, so you cannot run jest or tsc. To run a TypeScript file use: node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs <file.ts> (put scratch files under $TMPDIR and delete them). Feature: the per-room chat message cache in src/utils/chat/chatCache.ts grows without limit. Goal: keep at most MAX_CACHED_MESSAGES = 200 messages per room (the most recent ones, i.e. the end of the array) and at most MAX_CACHED_ROOMS = 20 rooms; when a new room would exceed the room limit, drop the least recently used room. A set, or a get that finds the room, counts as a use. Export both constants. Constraints: getCachedMessages, setCachedMessages and clearCachedMessages keep their names, signatures and copy semantics (callers and stored data never share arrays); a room that is not cached still returns []. Done when: the hidden tests pass.",
+   "allow_paths": "src/utils/**",
+   "acceptance_criteria": "200 messages per room, 20 rooms LRU, constants exported, API unchanged",
+   "verify_command": "TZ=Asia/Seoul node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs --test tests/test_feature_chat_cache_cap.test.ts",
+   "protected_globs": [
+    "tests/test_feature_chat_cache_cap.test.ts",
+    "src/**/__tests__/**"
+   ],
+   "golden_test": "golden/tests/test_feature_chat_cache_cap.test.ts",
+   "split": "heldout",
+   "src_files": [
+    "src/utils/chat/chatCache.ts"
+   ]
+  }
+ ]
+}
