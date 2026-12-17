@@ -692,14 +692,6 @@ def run_retry_loop(
             local_attempts += 1
         if test.passed:
             stop_reason = "pass"
-        elif (
-            not is_escalation
-            and len(history) >= 2
-            and history[-1].signature() == history[-2].signature()
-        ):
-            # Same failure as the previous attempt: more local retries are not paying off.
-            stop_reason = "stalled"
-            break
     if stop_reason == "exhausted":
         stop_reason = "attempt_cap"
     if rules is not None and injected and history:
