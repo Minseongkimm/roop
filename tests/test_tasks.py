@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 from pathlib import Path
 
 import pytest
@@ -182,3 +183,31 @@ def test_migrate_existing_database(tmp_path: Path) -> None:
     assert tasks[0].title == "legacy"
     assert tasks[0].priority == 100
     assert tasks[0].depends_on == ()
+
+
+def test_tick_requeues_task_left_running_by_crashed_run(tmp_path: Path) -> None:
+    db: Path = tmp_path / "tasks.sqlite3"
+    store: TaskStore = TaskStore(db)
+    task: Task = store.create_task("crashed", acceptance_criteria="ok")
+    store.transition(task.id, TaskStatus.RUNNING)
+
+    result: TickResult = OrchestratorLoop.from_database(db).tick()
+
+    assert result.task_id == task.id
+    recovered: Task = store.get_task(task.id)
+    assert recovered.status == TaskStatus.DONE
+    assert recovered.retry_count == 0
+
+
+def test_tick_keeps_running_task_of_live_process(tmp_path: Path) -> None:
+
+    db: Path = tmp_path / "tasks.sqlite3"
+    store: TaskStore = TaskStore(db)
+    task: Task = store.create_task("live", acceptance_criteria="ok")
+    store.transition(task.id, TaskStatus.RUNNING)
+
+    with open(tmp_path / "tasks.sqlite3.lock", "a") as live_lock:
+        fcntl.flock(live_lock.fileno(), fcntl.LOCK_EX)
+        OrchestratorLoop.from_database(db).tick()
+
+    assert store.get_task(task.id).status == TaskStatus.RUNNING

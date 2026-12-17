@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,6 +86,26 @@ class OrchestratorLoop:
         )
 
     def tick(self) -> TickResult:
+        """Recover tasks a crashed run left ``running``, then run one tick.
+
+        The queue lock is held for the whole tick, so a ``running`` task found
+        while no other process holds it belongs to a dead run.
+        """
+        lock_path: Path = self._store.database_path.with_name(
+            self._store.database_path.name + ".lock"
+        )
+        with open(lock_path, "a") as lock_file:
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return self._tick()
+            try:
+                self._store.requeue_running()
+                return self._tick()
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def _tick(self) -> TickResult:
         task: Task | None = self._store.next_runnable()
         if task is None:
             if self._store.has_pending_waiting_on_deps():
