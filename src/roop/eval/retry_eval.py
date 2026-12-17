@@ -78,6 +78,37 @@ def summarize(rows: list[dict[str, object]]) -> str:
     )
 
 
+def hidden_failures(row: dict[str, object]) -> int:
+    """Hidden tests failing in the task's final graded state: 0 when solved, else the last
+    attempt that ran the tests. A task whose tests never ran counts as 1 failure."""
+    if row.get("eventual"):
+        return 0
+    attempts = row.get("attempts")
+    for item in reversed(attempts if isinstance(attempts, list) else []):
+        if isinstance(item, dict) and int(item.get("tests_passed", -1)) >= 0:
+            return len(item.get("failing_tests") or []) or 1
+    return 1
+
+
+def speed_quality_lines(rows: list[dict[str, object]]) -> list[str]:
+    """Per task and in total: seconds taken | hidden-test failures, then the per-task averages."""
+    lines: list[str] = ["speed/quality	time_s	hidden_fail"]
+    seconds: float = 0.0
+    failures: int = 0
+    for row in rows:
+        took: float = float(row.get("elapsed_seconds") or 0)
+        failed: int = hidden_failures(row)
+        seconds += took
+        failures += failed
+        lines.append(f"{row.get('task_id')}\t{took:.1f}\t{failed}")
+    lines.append(f"total\t{seconds:.1f}\t{failures}")
+    n: int = len(rows)
+    lines.append(
+        f"avg/task\t{seconds / n:.1f}\t{failures / n:.2f}" if n else "avg/task\t-\t-"
+    )
+    return lines
+
+
 def failure_kind_counts(rows: list[dict[str, object]]) -> list[tuple[str, int]]:
     counts: dict[str, int] = {}
     for row in rows:
@@ -250,6 +281,7 @@ def run_retry_eval(
             f"attempts={row['attempts_used']}\tstop={row.get('stop_reason')}\t"
             f"kinds={','.join(row.get('kinds') or []) or '-'}"
         )
+    lines += speed_quality_lines(ordered)
     (workspace / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return ordered
 

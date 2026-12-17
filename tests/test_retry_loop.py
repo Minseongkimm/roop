@@ -148,18 +148,19 @@ def test_same_unrunnable_failure_twice_resets_and_asks_for_new_approach(tmp_path
     broken = "def add(a, b)\n    return a + b\n"  # syntax error: nothing ran, nothing to build on
     engine = ScriptedEngine([broken, broken, GOOD])
     result = _run(tmp_path, engine)
-    assert result.attempts_used == 3 and result.local_eventual
-    assert "different implementation strategy" in engine.prompts[2]
-    assert engine.seen_files[2] == ""  # fresh tree, previous code discarded
-    assert result.attempts[2].fresh_start
+    # stall exit: the same failure twice ends the task before a third attempt
+    assert result.attempts_used == 2 and not result.local_eventual
+    assert result.stop_reason == "stalled"
+    assert len(engine.prompts) == 2
 
 
 def test_same_assertion_twice_keeps_the_code_and_points_at_the_test(tmp_path: Path) -> None:
     engine = ScriptedEngine([WRONG, WRONG, GOOD])
     result = _run(tmp_path, engine)
-    assert result.attempts_used == 3 and result.local_eventual
-    assert "same test failed again" in engine.prompts[2]
-    assert engine.seen_files[2] == WRONG  # still repairing, not starting over
+    # stall exit: the same assertion twice ends the task before a third attempt
+    assert result.attempts_used == 2 and not result.local_eventual
+    assert result.stop_reason == "stalled"
+    assert len(engine.prompts) == 2
 
 
 def test_three_local_failures_without_escalation(tmp_path: Path) -> None:
@@ -185,7 +186,8 @@ def test_test_edits_are_reverted_and_cannot_pass(tmp_path: Path) -> None:
 
 def test_escalation_after_local_budget(tmp_path: Path) -> None:
     api = ScriptedEngine([GOOD], name="api:test")
-    result = _run(tmp_path, ScriptedEngine([WRONG, WRONG, WRONG]), escalation_engine=api)
+    broken = "def add(a, b)\n    return a + b\n"  # syntax error: a different failure, so no stall
+    result = _run(tmp_path, ScriptedEngine([WRONG, None, broken]), escalation_engine=api)
     assert not result.first_pass and not result.local_eventual
     assert result.escalated and result.escalation_solved and result.eventual
     assert result.local_attempts == 3 and result.attempts_used == 4
@@ -250,12 +252,12 @@ def test_identical_edit_is_not_format_and_replays_the_real_failure(tmp_path: Pat
     assert result.kinds == ("assertion", "assertion")
     assert result.attempts[1].unchanged_edit
     assert "format" not in result.kinds
-    retry = engine.prompts[2]
-    assert "Use a different approach." in retry
-    assert "previous real test failure" in retry
-    assert "5 != -1" in retry or "-1 != 5" in retry
-    assert "Detected dumb terminal" not in retry
-    assert result.local_eventual
+    # the unchanged edit replays the real failure, not the "unchanged" message
+    replayed = result.attempts[1]
+    assert "previous real test failure" in replayed.excerpt or "5 != -1" in replayed.excerpt or "-1 != 5" in replayed.excerpt
+    assert "Detected dumb terminal" not in replayed.excerpt
+    # the replay is the same failure again, so the stall exit ends the task before attempt 3
+    assert result.stop_reason == "stalled" and not result.local_eventual
 
 
 def test_format_feedback_strips_the_worker_banner(tmp_path: Path) -> None:

@@ -289,7 +289,7 @@ def test_cost_cap_does_not_start_the_next_task(tmp_path: Path) -> None:
     assert attempt["provider_cost_usd"] == 4.0
     assert attempt["cache_cost_usd"] == 1.0
     assert attempt["cost_usd"] == 5.0
-    assert rows[0]["stop_reason"] == "attempt_cap"
+    assert rows[0]["stop_reason"] == "stalled"  # same format failure twice
     state = json.loads((tmp_path / "run" / "run_state.json").read_text(encoding="utf-8"))
     assert state["stop_reason"] == "cost_cap"
     assert state["skipped"] == ["two"]

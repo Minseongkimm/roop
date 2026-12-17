@@ -115,9 +115,9 @@ def test_still_oversize_after_redo_keeps_the_shorter_edit_and_runs_tests(tmp_pat
     assert "0 != 3" in (second.detail + second.targeted + second.excerpt)
     # The shorter oversize edit was kept and tested; the next try starts from the best running tree.
     assert engine.seen[2] == ADD_OK  # redo starts from the same best tree after the first huge write is reverted
-    assert engine.seen[3] == ADD_OK
-    assert result.local_eventual
-    assert (tmp_path / "src" / "calc.py").read_text() == GOOD
+    # the kept oversize edit fails the same assertion as attempt 1, so the stall exit ends the task
+    assert result.stop_reason == "stalled" and result.attempts_used == 2
+    assert len(engine.seen) == 3
 
 
 def test_guard_can_be_turned_off(tmp_path: Path) -> None:
@@ -135,19 +135,23 @@ def test_lessons_are_recorded_deduped_and_injected_next_time(tmp_path: Path) -> 
     store = LessonStore(path)
     first = Scripted([ADD_OK, ADD_OK, GOOD])
     run1 = _run(tmp_path / "run1", first, lessons=store, task_id="calc-sub")
-    assert run1.local_eventual
+    # ADD_OK twice is the same assertion, so the stall exit ends run1 before the fix
+    assert not run1.local_eventual and run1.stop_reason == "stalled"
     rows = {row["key"]: row for row in store.load()}
     failed = rows["calc-sub|failed|test_sub"]
     assert failed["seen"] == 2  # two failures of the same test, one row
     assert "0 != 3" in failed["lesson"] and "self.assertEqual(sub(5, 3), 3)" in failed["lesson"]
-    fixed = rows["calc-sub|fixed|test_sub"]
-    assert "fixed on attempt 3" in fixed["lesson"] and "+    return a - b + 1" in fixed["lesson"]
-    assert len(rows) == 2
+    assert len(rows) == 1
+
+    fixed_run = Scripted([ADD_OK, GOOD])
+    assert _run(tmp_path / "run1b", fixed_run, lessons=store, task_id="calc-sub").local_eventual
+    fixed = {row["key"]: row for row in store.load()}["calc-sub|fixed|test_sub"]
+    assert "fixed on attempt 2" in fixed["lesson"] and "+    return a - b + 1" in fixed["lesson"]
 
     second = Scripted([GOOD])
     _run(tmp_path / "run2", second, lessons=store, task_id="calc-sub")
     assert "Lessons from earlier runs" in second.prompts[0]
-    assert "fixed on attempt 3" in second.prompts[0]  # the fix wins over the failure
+    assert "fixed on attempt 2" in second.prompts[0]  # the fix wins over the failure
     assert "failed (assertion)" not in second.prompts[0]
 
 
