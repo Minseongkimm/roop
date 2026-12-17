@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+
+_IGNORED_GIT_ENV: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_PREFIX",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+)
 
 
 def commit_wip_branch(
@@ -46,6 +56,13 @@ def _is_git_worktree(root: Path) -> bool:
     return code == 0
 
 
+def _git_env() -> dict[str, str]:
+    env: dict[str, str] = os.environ.copy()
+    for key in _IGNORED_GIT_ENV:
+        env.pop(key, None)
+    return env
+
+
 def _run_git(root: Path, args: list[str]) -> str:
     completed: subprocess.CompletedProcess[str] = subprocess.run(
         ["git", *args],
@@ -53,6 +70,7 @@ def _run_git(root: Path, args: list[str]) -> str:
         check=False,
         capture_output=True,
         text=True,
+        env=_git_env(),
     )
     return (completed.stdout or "").strip()
 
@@ -64,5 +82,6 @@ def _run_git_code(root: Path, args: list[str]) -> int:
         check=False,
         capture_output=True,
         text=True,
+        env=_git_env(),
     )
     return int(completed.returncode)

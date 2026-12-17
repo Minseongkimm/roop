@@ -75,6 +75,10 @@ class TaskStore:
         self._database_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize_schema()
 
+    @property
+    def database_path(self) -> Path:
+        return self._database_path
+
     def create_task(
         self,
         title: str,
@@ -216,6 +220,22 @@ class TaskStore:
                 raise KeyError(f"Task not found: {task_id}")
             connection.commit()
         return self.get_task(task_id)
+
+    def requeue_running(self) -> list[int]:
+        """Move tasks left ``running`` by a crashed run back to pending (no retry counted)."""
+        with self._connect() as connection:
+            rows: list[sqlite3.Row] = connection.execute(
+                "SELECT id FROM tasks WHERE status = ? ORDER BY id ASC",
+                (TaskStatus.RUNNING.value,),
+            ).fetchall()
+            ids: list[int] = [int(row["id"]) for row in rows]
+            if ids:
+                connection.execute(
+                    "UPDATE tasks SET status = ?, updated_at = ? WHERE status = ?",
+                    (TaskStatus.PENDING.value, _utc_now(), TaskStatus.RUNNING.value),
+                )
+                connection.commit()
+        return ids
 
     def next_pending(self) -> Task | None:
         """Backward-compatible alias for ``next_runnable``."""

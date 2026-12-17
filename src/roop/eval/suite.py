@@ -21,6 +21,7 @@ class EvalTask:
     golden_test: str = ""
     split: str = "practice"
     src_files: tuple[str, ...] = ()
+    fixture: str = ""  # optional per-task starting tree, relative to the manifest
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +30,7 @@ class EvalSuite:
     description: str
     path: Path
     tasks: tuple[EvalTask, ...] = field(default_factory=tuple)
+    fixture: str = ""
 
     def by_difficulty(self, difficulty: str) -> list[EvalTask]:
         needle: str = difficulty.lower()
@@ -84,6 +86,7 @@ def load_suite(manifest_path: Path) -> EvalSuite:
                 golden_test=str(item.get("golden_test") or ""),
                 split=split,
                 src_files=src_files,
+                fixture=str(item.get("fixture") or "").strip(),
             )
         )
     return EvalSuite(
@@ -91,11 +94,20 @@ def load_suite(manifest_path: Path) -> EvalSuite:
         description=str(payload.get("description") or ""),
         path=path,
         tasks=tuple(tasks),
+        fixture=str(payload.get("fixture") or "").strip(),
     )
 
 
 def default_suite_path() -> Path:
     return Path(__file__).resolve().parents[3] / "evals" / "v1" / "manifest.json"
+
+
+def v2_suite_path() -> Path:
+    return Path(__file__).resolve().parents[3] / "evals" / "v2" / "manifest.json"
+
+
+def v3_suite_path() -> Path:
+    return Path(__file__).resolve().parents[3] / "evals" / "v3" / "manifest.json"
 
 
 def is_noop_verify_command(command: str) -> bool:

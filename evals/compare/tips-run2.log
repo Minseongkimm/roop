@@ -1,0 +1,18 @@
+route: base grok:qwen/qwen4-35b-a3b | no fallback
+caps: attempts=3 timeout=600s fallback_timeout=180s max_usd=0.07
+  email-normalize attempt 1 [qwen/qwen4-35b-a3b] pass (13s) tokens=84993/1344 cache=36864 usd=0.001393
+  waitlist-promote attempt 1 [qwen/qwen4-35b-a3b] pass (16s) tokens=161338/2057 cache=132736 usd=0.001142
+  audit-fields attempt 1 [qwen/qwen4-35b-a3b] pass (13s) tokens=83648/953 cache=40320 usd=0.001225
+  refactor-pricing attempt 1 [qwen/qwen4-35b-a3b] pass (40s) tokens=231138/9579 cache=214738 usd=0.002031
+  import-legacy attempt 1 [qwen/qwen4-35b-a3b] pass (29s) tokens=100404/2379 cache=66816 usd=0.001229
+tasks=5 first-pass 5/5 (100%) | local eventual 5/5 (100%) | eventual incl. API 5/5 (100%) | escalated 0 solved 0 | avg local attempts 1.00
+PASS	email-normalize	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+PASS	waitlist-promote	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+PASS	audit-fields	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+PASS	refactor-pricing	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+PASS	import-legacy	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+tasks=5 workspace=/home/box/roop-runs/tips2
+
+real	1m53.992s
+user	0m2.300s
+sys	0m1.009s

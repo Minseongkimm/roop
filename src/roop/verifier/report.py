@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import subprocess
+import sys
+import warnings
 from pathlib import Path
 
 FAILURE_SUMMARY_LIMIT: int = 1600
@@ -94,3 +98,33 @@ def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: max(0, limit - 20)].rstrip() + "\n…(truncated)"
+
+
+RUFF_SELECT: str = "E9,F63,F7,F821,F822,F823"
+
+
+def lint_changed(project_root: Path, changed: list[str]) -> str:
+    """Return ruff errors for the changed .py files, or an empty string."""
+    files: list[str] = [rel for rel in changed if rel.endswith(".py") and (project_root / rel).is_file()]
+    if not files:
+        return ""
+    if importlib.util.find_spec("ruff") is None:
+        warnings.warn("ruff is not installed; skipping the lint check", stacklevel=2)
+        return ""
+    try:
+        done: subprocess.CompletedProcess[str] = subprocess.run(
+            [sys.executable, "-m", "ruff", "check", "--select", RUFF_SELECT, "--no-cache", "--", *files],
+            cwd=project_root,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as err:
+        warnings.warn(f"ruff could not run ({err}); skipping the lint check", stacklevel=2)
+        return ""
+    if done.returncode == 1:
+        return (done.stdout or done.stderr).strip() or "ruff found errors"
+    if done.returncode != 0:
+        warnings.warn(f"ruff exited {done.returncode}; skipping the lint check", stacklevel=2)
+    return ""

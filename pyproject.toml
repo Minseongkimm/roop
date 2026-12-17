@@ -12,6 +12,7 @@ license = "MIT"
 authors = [{ name = "Minseong Kim" }]
 dependencies = [
   "httpx>=0.27.0",
+  "ruff>=0.17.7",
   "typer>=0.12.0",
 ]
 

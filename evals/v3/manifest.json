@@ -1,0 +1,527 @@
+{
+  "name": "roop-eval-v3",
+  "description": "Harder venue-booking tasks than v2. Hidden tests live under golden/. Reference solutions are for oracle checks only and are never given to the worker.",
+  "verify_default": "python3 -m unittest discover -s tests -v",
+  "fixture": "fixture",
+  "tasks": [
+    {
+      "id": "email-normalize",
+      "difficulty": "easy",
+      "title": "Normalize booking emails and reject duplicates",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Change EventService.book so the stored email is a normalized address, and so a second active (held or confirmed) booking for the same event and same mailbox is rejected with ValueError('duplicate email'). Normalization: strip surrounding whitespace, lowercase, and require exactly one @ with a non-empty local and domain part. For gmail.com and googlemail.com, treat the domain as gmail.com, drop a +tag from the local part, and remove dots from the local part. A local part that becomes empty is invalid (ValueError('invalid email')). Other domains keep dots and plus signs. The same mailbox may still book a different event. Leave capacity and pricing behavior unchanged.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "normalized emails are unique per event among active bookings; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_email_normalize.py -v",
+      "protected_globs": [
+        "tests/test_email_normalize.py"
+      ],
+      "golden_test": "golden/tests/test_email_normalize.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "slug-unique",
+      "difficulty": "easy",
+      "title": "Generate unique event slugs from titles",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. When EventService.create_event is called without a slug (None or blank), derive one from the title: NFKD-normalize and drop combining marks (so Café becomes Cafe), casefold, replace any run of characters other than a-z0-9 with a single hyphen, and strip leading and trailing hyphens. If the result is empty, use 'event'. Reserved slugs admin, api, new, edit, and events are not allowed as the final slug; if the candidate is reserved or already used by another event, append -2, -3, ... until it is free. If a non-blank slug is provided, use it as-is (after strip) and raise ValueError('duplicate slug') when it is already taken. Do not change an explicit slug to avoid reserved words. Leave title unchanged besides the existing strip.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "auto slugs are unique, reserved, and unicode-safe; explicit duplicates fail; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_slug_unique.py -v",
+      "protected_globs": [
+        "tests/test_slug_unique.py"
+      ],
+      "golden_test": "golden/tests/test_slug_unique.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "money-tax",
+      "difficulty": "easy",
+      "title": "Quote prices with coupons and banker's rounding",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Replace src/pricing.py quote(event, quantity, coupon=None, tax_bps=0) so it computes an integer cent total. quantity must be an int (not bool) >= 1; tax_bps must be an int (not bool) >= 0. Otherwise raise ValueError('invalid quantity') or ValueError('invalid tax'). Start from price_cents * quantity. If a coupon is given, kind 'percent' subtracts amount percent of the subtotal, and kind 'amount' subtracts amount cents but never more than the subtotal. Other kinds or a negative percent/amount, or a percent outside 0..100, raise ValueError('invalid coupon'). Round the percent discount and the tax (tax_bps / 10000 of the post-discount subtotal) to the nearest cent with ROUND_HALF_EVEN (banker's rounding). The total is never negative. book() does not need to change for this task.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "quote applies coupons and tax with HALF_EVEN rounding; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_money_tax.py -v",
+      "protected_globs": [
+        "tests/test_money_tax.py"
+      ],
+      "golden_test": "golden/tests/test_money_tax.py",
+      "split": "heldout",
+      "src_files": [
+        "src/pricing.py"
+      ]
+    },
+    {
+      "id": "window-overlap",
+      "difficulty": "easy",
+      "title": "Reject overlapping events at the same venue",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. In EventService.create_event, reject a new event when another event already exists at the same venue_id and the half-open windows [starts_at, ends_at) overlap. Raise ValueError('schedule conflict'). Back-to-back events (one starts at the other's end) are allowed. Events at a different venue_id may overlap freely. Existing window validation (aware datetimes, ends after starts) stays as it is.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "same-venue overlaps fail; back-to-back and other venues pass; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_window_overlap.py -v",
+      "protected_globs": [
+        "tests/test_window_overlap.py"
+      ],
+      "golden_test": "golden/tests/test_window_overlap.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "sliding-limit",
+      "difficulty": "easy",
+      "title": "Rate-limit bookings per email in a sliding window",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Give EventService two constructor arguments, max_bookings_per_window=3 and window_seconds=3600, stored on the instance. In book(), count this email's active (held or confirmed) bookings whose created_at is in the half-open window (now - window_seconds, now]. Compare emails case-insensitively after strip. Count bookings across every event. If the count is already at the limit, raise ValueError('rate limited') before taking capacity. Cancelled bookings do not count. Store the email as the caller provided it.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "the sliding window limits active bookings per email; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_sliding_limit.py -v",
+      "protected_globs": [
+        "tests/test_sliding_limit.py"
+      ],
+      "golden_test": "golden/tests/test_sliding_limit.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "csv-attendees",
+      "difficulty": "easy",
+      "title": "Export attendees to RFC-style CSV",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add src/attendees.py with export_attendees(service, event_id) -> str. It must look up the event (KeyError if missing), then write a CSV with header email,quantity,status,total_cents and one row per held or confirmed booking of that event. Cancelled bookings and bookings of other events are omitted. Sort rows by email then booking id. Use the csv module (commas in emails must be quoted). Use Unix newlines. quantity and total_cents are integers.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "CSV export is sorted, quoted, and skips cancelled rows; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_csv_attendees.py -v",
+      "protected_globs": [
+        "tests/test_csv_attendees.py"
+      ],
+      "golden_test": "golden/tests/test_csv_attendees.py",
+      "split": "heldout",
+      "src_files": [
+        "src/attendees.py"
+      ]
+    },
+    {
+      "id": "duration-parse",
+      "difficulty": "easy",
+      "title": "Parse compact and ISO-8601 durations",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add src/duration.py with parse_duration(text) -> datetime.timedelta. Accept a compact form like 2h30m, 90m, 1d2h, 45s (any combination of d/h/m/s, lowercase or uppercase, optional surrounding whitespace) and an ISO-8601 subset: PnD, PTnH, PTnM, PTnS, and combinations such as P1DT2H or PT15M. Reject empty input, bare P or PT, years, months, weeks, negatives, and free text with ValueError('invalid duration'). Do not accept a leading minus.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "compact and ISO durations parse; invalid input is rejected; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_duration_parse.py -v",
+      "protected_globs": [
+        "tests/test_duration_parse.py"
+      ],
+      "golden_test": "golden/tests/test_duration_parse.py",
+      "split": "heldout",
+      "src_files": [
+        "src/duration.py"
+      ]
+    },
+    {
+      "id": "cursor-page",
+      "difficulty": "easy",
+      "title": "Cursor-paginate events by start time",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add EventService.list_events_page(limit, cursor=None, published_only=True) -> {'items', 'next_cursor'}. limit must be an int (not bool) from 1 to 50 inclusive, else ValueError('invalid limit'). Sort by starts_at ascending, then id. When published_only is true, skip unpublished events. cursor is the decimal id (as a string) of the last item on the previous page; the next page starts after that event in the sorted list. An unknown or non-integer cursor raises ValueError('invalid cursor'). next_cursor is str(id) of the last item of this page when more items remain, otherwise None. An empty last page has next_cursor None.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "pages are ordered, honor published_only, and use opaque id cursors; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_cursor_page.py -v",
+      "protected_globs": [
+        "tests/test_cursor_page.py"
+      ],
+      "golden_test": "golden/tests/test_cursor_page.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "idempotent-book",
+      "difficulty": "easy",
+      "title": "Make bookings idempotent by key",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. When book() is given a non-blank idempotency_key (strip whitespace; blank or None means no key), remember the created booking on store.idempotency under the stripped key. A later call with the same key must return that booking and must not take more capacity if the payload matches: same event_id, same email (strip, case-insensitive), and same quantity. A mismatched payload raises ValueError('idempotency conflict'). Keys are global, not per event. Leave other book() behavior unchanged.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "replays return the same booking; conflicts and blank keys are handled; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_idempotent_book.py -v",
+      "protected_globs": [
+        "tests/test_idempotent_book.py"
+      ],
+      "golden_test": "golden/tests/test_idempotent_book.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "config-includes",
+      "difficulty": "easy",
+      "title": "Load JSON settings with includes and env overrides",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add src/settings.py with load_settings(path, environ=None) -> dict. Files are JSON objects. An 'include' key may be a string or a list of paths relative to the including file; load includes first, then let the current file's other keys win. Detect cycles with ValueError('include cycle') and a missing file with ValueError('missing include'). Drop the include key from the result. If environ is given, keys starting with SETTINGS_ override the result: strip the prefix, lowercase the rest, coerce 'true'/'false' to bools and digit strings (optional leading minus) to int. Ignore other env keys.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "includes merge, env overrides, and cycles fail; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_config_includes.py -v",
+      "protected_globs": [
+        "tests/test_config_includes.py"
+      ],
+      "golden_test": "golden/tests/test_config_includes.py",
+      "split": "heldout",
+      "src_files": [
+        "src/settings.py"
+      ]
+    },
+    {
+      "id": "reservation-hold",
+      "difficulty": "medium",
+      "title": "Expire holds and confirm reservations",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. book(..., hold=True) already creates a held booking with expires_at. Add EventService.expire_holds() which marks held bookings whose expires_at is <= now as status 'expired' and returns how many it expired. taken() and book() must not count expired holds toward capacity; calling taken() or book() should expire due holds first. confirm(booking_id) turns a still-valid hold into confirmed, sets paid_cents to total_cents, and clears expires_at. Confirming a non-hold raises ValueError('not held'). Confirming a hold that is already due (or already expired) raises ValueError('hold expired').",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "holds occupy capacity until they expire; confirm and expire behave as specified; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_reservation_hold.py -v",
+      "protected_globs": [
+        "tests/test_reservation_hold.py"
+      ],
+      "golden_test": "golden/tests/test_reservation_hold.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "waitlist-promote",
+      "difficulty": "medium",
+      "title": "Promote the waitlist when cancellations free seats",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add EventService.join_waitlist(event_id, email, quantity) -> WaitlistEntry with status 'waiting'. quantity must be an int (not bool) >= 1, else ValueError('invalid quantity'). Add promote_waitlist(event_id) which walks waiting entries in FIFO order (store id / created order). If an entry's quantity fully fits in remaining capacity, create a confirmed booking for that email and mark the entry 'promoted'. If it does not fit, leave it waiting and keep going (skip, do not stop). cancel() must call promote_waitlist on the booking's event after the cancellation is saved.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "cancellations promote fitting FIFO waiters and skip too-large ones; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_waitlist_promote.py -v",
+      "protected_globs": [
+        "tests/test_waitlist_promote.py"
+      ],
+      "golden_test": "golden/tests/test_waitlist_promote.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "coupon-stack",
+      "difficulty": "medium",
+      "title": "Stack coupons with groups, min spend, and usage limits",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add EventService.add_coupon(coupon) which stores a coupon and raises ValueError('duplicate coupon') when the code already exists. book(..., coupon_code=) accepts a comma-separated list of codes, looked up in that order. Unknown codes raise ValueError('unknown coupon'). Two coupons that share a non-empty group cannot be combined (ValueError('coupon group conflict')). A coupon with min_spend_cents only applies if the undiscounted subtotal (price * quantity) meets it, else ValueError('coupon min spend'). A coupon with usage_limit > 0 may be used that many times, then ValueError('coupon exhausted'). Apply discounts in listed order: percent takes amount percent of the current subtotal (integer division), amount subtracts cents but not below zero. Increment used after a successful booking. Put stacking math in src/pricing.py as quote_stack(event, quantity, coupons).",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "stacking, group conflicts, min spend, and usage limits work; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_coupon_stack.py -v",
+      "protected_globs": [
+        "tests/test_coupon_stack.py"
+      ],
+      "golden_test": "golden/tests/test_coupon_stack.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py",
+        "src/pricing.py"
+      ]
+    },
+    {
+      "id": "refund-rules",
+      "difficulty": "medium",
+      "title": "Refund bookings on a 7-day / 48-hour schedule",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add EventService.refund(booking_id) -> int (cents returned). Only confirmed bookings are refundable; held or cancelled ones raise ValueError('not refundable'). A second refund raises ValueError('already refunded'). Compare clock.now() to the event starts_at: if at least 7 days remain, refund 100% of paid_cents; if at least 48 hours remain, refund 50% using integer division; otherwise refund 0. Mark the booking status as 'refunded' even when the amount is 0. Leave paid_cents unchanged.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "full, half, and zero refunds plus error cases pass unittest",
+      "verify_command": "python3 -m unittest discover -s tests -p test_refund_rules.py -v",
+      "protected_globs": [
+        "tests/test_refund_rules.py"
+      ],
+      "golden_test": "golden/tests/test_refund_rules.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "ticket-transfer",
+      "difficulty": "medium",
+      "title": "Transfer a confirmed booking after the recipient accepts",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add transfer_booking(booking_id, to_email, ttl_seconds=86400) -> Transfer with status 'pending'. Only confirmed bookings can be transferred, else ValueError('not transferable'). Reject a blank destination or the same mailbox (strip, case-insensitive) with ValueError('invalid transfer'). Do not change the booking email until accept_transfer(id) is called. accept_transfer sets the booking email to to_email and the transfer status to 'accepted'. A second accept raises ValueError('not pending'). If the transfer's expires_at is <= now, mark it 'expired', leave the booking unchanged, and raise ValueError('transfer expired').",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "pending transfers change email only on accept; expiry and invalid cases work; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_ticket_transfer.py -v",
+      "protected_globs": [
+        "tests/test_ticket_transfer.py"
+      ],
+      "golden_test": "golden/tests/test_ticket_transfer.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "search-events",
+      "difficulty": "medium",
+      "title": "Search events by text, window, and venue",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add EventService.search_events(query='', *, starts_from=None, starts_to=None, venue_id=None, published_only=True) -> list[Event]. An empty query matches every event; otherwise the casefolded query must be a substring of title or slug. published_only skips unpublished events when true. starts_from is inclusive and starts_to is exclusive on starts_at. venue_id, when given, must match exactly. Return matches sorted by starts_at then id.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "text, date, venue, and published filters work and results are ordered; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_search_events.py -v",
+      "protected_globs": [
+        "tests/test_search_events.py"
+      ],
+      "golden_test": "golden/tests/test_search_events.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "recurring-expand",
+      "difficulty": "medium",
+      "title": "Expand daily and weekly recurrence rules",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add src/recurrence.py with expand(start, end, rule) -> list[(start, end)]. The event length is end-start and is preserved on every occurrence. rule['freq'] is 'daily' or 'weekly'; rule['interval'] defaults to 1 and must be >= 1. You must provide count (>= 1) and/or until (inclusive last start). If both are set, stop at whichever limit is hit first. Invalid windows or rules raise ValueError. Weekly uses rule['byweekday'] as Python weekday ints (Monday=0). When omitted, use the start weekday only. interval on weekly skips weeks (interval=2 means every other week from the start date). Occurrences may not start before the original start.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "daily and weekly expansions honor count, until, and interval; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_recurring_expand.py -v",
+      "protected_globs": [
+        "tests/test_recurring_expand.py"
+      ],
+      "golden_test": "golden/tests/test_recurring_expand.py",
+      "split": "heldout",
+      "src_files": [
+        "src/recurrence.py"
+      ]
+    },
+    {
+      "id": "audit-fields",
+      "difficulty": "medium",
+      "title": "Audit only the fields that actually changed",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. When update_event changes one or more fields, append an AuditEntry on the store with the event id, clock.now(), and changes as a tuple of (field, old, new) for every field that actually changed. Do not record unchanged fields. If nothing changed, write no audit row. Leave existing validation in place. Callers can read history with store.list_audit(event_id).",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "audit rows include only real changes and skip no-ops; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_audit_fields.py -v",
+      "protected_globs": [
+        "tests/test_audit_fields.py"
+      ],
+      "golden_test": "golden/tests/test_audit_fields.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "api-errors",
+      "difficulty": "medium",
+      "title": "Return HTTP-like status codes from API handlers",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Update src/api.py so every handler returns a status field. Success is status 200 and ok True. Map errors: missing events or bookings -> status 404 and error 'not found'; sold out, already cancelled, schedule conflict, and idempotency conflict -> 409 with the original message; other ValueError/TypeError -> 400 with the original message. Keep the existing handler names create_event, book, get_event, and cancel.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "200/400/404/409 are mapped correctly; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_api_errors.py -v",
+      "protected_globs": [
+        "tests/test_api_errors.py"
+      ],
+      "golden_test": "golden/tests/test_api_errors.py",
+      "split": "heldout",
+      "src_files": [
+        "src/api.py"
+      ]
+    },
+    {
+      "id": "waitlist-on-capacity",
+      "difficulty": "medium",
+      "title": "Fall back to the waitlist only when a book would sell out",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add a waitlist=False keyword argument to EventService.book. When the booking would exceed capacity and waitlist is True, do not raise; append a WaitlistEntry (status 'waiting') and return it instead of a Booking. When waitlist is False, keep raising ValueError('sold out'). If enough seats remain, always return a confirmed (or held) booking, even when waitlist is True. taken() must still count only active bookings, not waitlist entries.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "waitlist is used only on overflow; leftover seats still book; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_waitlist_on_capacity.py -v",
+      "protected_globs": [
+        "tests/test_waitlist_on_capacity.py"
+      ],
+      "golden_test": "golden/tests/test_waitlist_on_capacity.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "refactor-pricing",
+      "difficulty": "hard",
+      "title": "Extract a pricing engine and keep book totals in sync",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Introduce src.pricing.PricingEngine with a quote(event, quantity, coupon=None, tax_bps=0) method. EventService should take tax_bps=0 in its constructor, keep a pricing engine, and use it from book() and from a new preview_quote(event_id, quantity, coupon_code=None) method. preview_quote must return the same integer cents that book() would store on total_cents for the same arguments (including tax). Default tax_bps=0 must keep the existing price*quantity behavior. Percent coupons use banker's rounding (ROUND_HALF_EVEN) to whole cents. The module level quote() function should delegate to the engine so existing imports keep working.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "preview_quote matches book, tax and coupons work, default totals stay the same; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_refactor_pricing.py -v",
+      "protected_globs": [
+        "tests/test_refactor_pricing.py"
+      ],
+      "golden_test": "golden/tests/test_refactor_pricing.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py",
+        "src/pricing.py"
+      ]
+    },
+    {
+      "id": "bug-oversell",
+      "difficulty": "hard",
+      "title": "Stop capacity from going below seats already taken",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. An event must never be able to have more active (confirmed or held) seats than its capacity, including after later edits. If a caller tries to put the event into that state, raise ValueError('capacity below taken') and leave the event unchanged. You may edit src/service.py, src/store.py, src/pricing.py, and src/notify.py. Existing book() sold-out behavior should stay intact.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "capacity cannot shrink below taken seats; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_bug_oversell.py -v",
+      "protected_globs": [
+        "tests/test_bug_oversell.py"
+      ],
+      "golden_test": "golden/tests/test_bug_oversell.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py",
+        "src/store.py",
+        "src/pricing.py",
+        "src/notify.py"
+      ]
+    },
+    {
+      "id": "checkout-atomic",
+      "difficulty": "hard",
+      "title": "Check out several bookings atomically",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add EventService.checkout(event_id, requests) where requests is a list of (email, quantity) pairs. Either every request becomes a confirmed booking, or none do: if the group would exceed capacity, raise ValueError('sold out') and leave no new active bookings. If any quantity is invalid (not an int >= 1, or a bool), raise ValueError('invalid quantity') and create nothing. An empty request list raises ValueError('invalid checkout'). Existing bookings stay untouched when a checkout fails.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "failed checkouts roll back completely; valid ones book every request; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_checkout_atomic.py -v",
+      "protected_globs": [
+        "tests/test_checkout_atomic.py"
+      ],
+      "golden_test": "golden/tests/test_checkout_atomic.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "timezone-windows",
+      "difficulty": "hard",
+      "title": "Honor local box-office hours and event start times",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. book() must use the event's IANA timezone (Event.timezone) via zoneinfo. The box office is open local 09:00 inclusive through 18:00 exclusive; outside that window raise ValueError('box office closed'). If the current instant is at or after starts_at, raise ValueError('already started'). Evaluate both checks in the event timezone (this matters around DST transitions). Invalid timezone names raise ValueError('invalid timezone').",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "local hours and already-started checks follow the event timezone; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_timezone_windows.py -v",
+      "protected_globs": [
+        "tests/test_timezone_windows.py"
+      ],
+      "golden_test": "golden/tests/test_timezone_windows.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "notify-hooks",
+      "difficulty": "hard",
+      "title": "Emit notifications for book, hold, and cancel",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Use the existing Notifier / store.add_notification path. After a successful confirmed book(), emit a Notification with kind 'booked'. After a successful hold, emit kind 'held'. After a successful cancel(), emit kind 'cancelled'. Each notification should include the booking email, event_id, and a timestamp (booking.created_at for book/hold, clock.now() for cancel). Failed calls, including sold out, must not emit a notification.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "booked, held, and cancelled notifications fire once and failures are silent; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_notify_hooks.py -v",
+      "protected_globs": [
+        "tests/test_notify_hooks.py"
+      ],
+      "golden_test": "golden/tests/test_notify_hooks.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py",
+        "src/notify.py"
+      ]
+    },
+    {
+      "id": "membership-reserve",
+      "difficulty": "hard",
+      "title": "Hold reserved seats for members",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Honor Event.member_reserve. Seats reserved for members cannot be taken by a non-member while they are still unused: raise ValueError('members only') when a non-member book would cut into the reserved remainder. A person is a member if book(..., member=True) is passed or store.is_member(email) is true; store the booking.member flag accordingly. Members may book any remaining seat, reserved or not. When the event is truly full, raise ValueError('sold out') even for members. member_reserve=0 leaves current behavior.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "non-members cannot eat reserved seats; members can; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_membership_reserve.py -v",
+      "protected_globs": [
+        "tests/test_membership_reserve.py"
+      ],
+      "golden_test": "golden/tests/test_membership_reserve.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py",
+        "src/store.py"
+      ]
+    },
+    {
+      "id": "deposit-balance",
+      "difficulty": "hard",
+      "title": "Charge a wallet on confirm and refund it on cancel",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add EventService.credit(email, cents) -> new balance and balance(email). Emails are compared stripped and case-insensitive. credit() requires an int (not bool) >= 1 else ValueError('invalid credit'). A confirmed book() deducts total_cents from the mailbox and raises ValueError('insufficient funds') without creating a booking when the balance is too low. Holds do not deduct. cancel() of a confirmed booking credits paid_cents back. Cancelling a hold does not change the balance.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "confirm deducts, cancel refunds, holds and insufficient funds are handled; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_deposit_balance.py -v",
+      "protected_globs": [
+        "tests/test_deposit_balance.py"
+      ],
+      "golden_test": "golden/tests/test_deposit_balance.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "resource-conflicts",
+      "difficulty": "hard",
+      "title": "Reject overlapping events that share a resource",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. In create_event, if the new event shares one or more resource_ids with an existing event and the half-open windows [starts_at, ends_at) overlap, raise ValueError('resource conflict'). This applies even when venue_id differs. Back-to-back events (one starts at the other's end) are allowed. Events with no resources never conflict on this rule.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "shared resources cannot overlap; back-to-back and disjoint resources can; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_resource_conflicts.py -v",
+      "protected_globs": [
+        "tests/test_resource_conflicts.py"
+      ],
+      "golden_test": "golden/tests/test_resource_conflicts.py",
+      "split": "heldout",
+      "src_files": [
+        "src/service.py"
+      ]
+    },
+    {
+      "id": "import-legacy",
+      "difficulty": "hard",
+      "title": "Import a messy legacy CSV without duplicating rows",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add src/legacy.py with import_legacy(service, path) -> {'events': int, 'bookings': int, 'errors': list}. The file is a CSV with header kind,title,slug,starts_at,ends_at,capacity,price_cents,email,quantity. kind 'event' creates an event (ISO-8601 datetimes, slug from the slug column). kind 'booking' books email/quantity onto the event with that slug. Line numbers in errors are 1-based including the header (the first data row is line 2). Skip (do not error) when an event slug already exists or a booking with the same email already exists on that event. Unknown slugs, invalid kinds, and other parse/validation failures append {'line': n, 'error': message} and continue. A second import of the same file should add no events or bookings.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "good rows import, duplicates are skipped, bad rows are reported; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_import_legacy.py -v",
+      "protected_globs": [
+        "tests/test_import_legacy.py"
+      ],
+      "golden_test": "golden/tests/test_import_legacy.py",
+      "split": "heldout",
+      "src_files": [
+        "src/legacy.py"
+      ]
+    },
+    {
+      "id": "split-store",
+      "difficulty": "hard",
+      "title": "Split the store into event and booking repositories",
+      "description": "The project is a small in-memory venue booking service under src/. Implement only the source files under src/. Do NOT create or modify tests; golden tests are already provided. Add src/events_repo.py with EventRepository and src/bookings_repo.py with BookingRepository. Each repository needs next_id, create, get, list, and save (save raises KeyError when the id is unknown). BookingRepository.list(event_id=None) filters by event when an id is given. Refactor src/store.py Store so it can be constructed as Store(events=..., bookings=...) and delegates event and booking persistence to those repositories. EventService must keep working with a default Store() and with a Store wired to caller-supplied repositories. Public service methods (create_event, book, cancel, taken, get_booking) stay the same.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "repos exist, Store delegates, and EventService behavior is unchanged; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_split_store.py -v",
+      "protected_globs": [
+        "tests/test_split_store.py"
+      ],
+      "golden_test": "golden/tests/test_split_store.py",
+      "split": "heldout",
+      "src_files": [
+        "src/store.py",
+        "src/events_repo.py",
+        "src/bookings_repo.py"
+      ]
+    }
+  ]
+}

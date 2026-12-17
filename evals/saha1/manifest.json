@@ -1,0 +1,68 @@
+{
+ "name": "roop-eval-saha1",
+ "description": "Real-repo trial on saha_new (commit 60b4c45): one multi-file refactor, one bug fix, one feature, in offline-testable utils. Hidden tests live under golden/ (node:test, TypeScript loaded through the tsx loader installed under ~/.local). Reference solutions are for oracle checks only and are never given to the worker.",
+ "verify_default": "TZ=Asia/Seoul node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs --test tests/*.test.ts",
+ "fixture": "/workspace/saha_new",
+ "tasks": [
+  {
+   "id": "refactor-list-cache",
+   "difficulty": "hard",
+   "category": "refactor",
+   "title": "Replace the three copy-pasted list caches with one shared cache",
+   "description": "The project is saha, a React Native + TypeScript fortune-telling/chat app (about 31k lines; app code under src/, Supabase edge functions under supabase/). Implement only the source files listed below. Do NOT create or modify tests; hidden tests are already in place. No npm dependencies are installed, so you cannot run jest or tsc. To run a TypeScript file use: node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs <file.ts> (put scratch files under $TMPDIR and delete them). Refactor with no behavior change. The expert, partner and chat list caches (src/utils/expert/expertListCache.ts, src/utils/partner/partnerListCache.ts, src/utils/chat/chatListCache.ts) each re-implement the same in-memory list cache (stored list + timestamp, copy on get/set, freshness check, invalidate). Goal: one generic cache in src/utils/cache/listCache.ts that exports createListCache, and all three files built on it. Constraints: every function those three files export keeps its exact name, signature and observable behavior (callers across the app must not change); the three caches stay independent of each other; the three files no longer keep their own list or timestamp state. Done when: the hidden characterization and structure tests pass.",
+   "allow_paths": "src/utils/**",
+   "acceptance_criteria": "one shared list cache, three caches built on it, exported API and behavior unchanged",
+   "verify_command": "TZ=Asia/Seoul node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs --test tests/test_refactor_list_cache.test.ts",
+   "protected_globs": [
+    "tests/test_refactor_list_cache.test.ts",
+    "src/**/__tests__/**"
+   ],
+   "golden_test": "golden/tests/test_refactor_list_cache.test.ts",
+   "split": "heldout",
+   "src_files": [
+    "src/utils/cache/listCache.ts",
+    "src/utils/expert/expertListCache.ts",
+    "src/utils/partner/partnerListCache.ts",
+    "src/utils/chat/chatListCache.ts"
+   ]
+  },
+  {
+   "id": "bug-payment-date",
+   "difficulty": "medium",
+   "category": "bug",
+   "title": "Payment history shows last night's payment as '오늘'",
+   "description": "The project is saha, a React Native + TypeScript fortune-telling/chat app (about 31k lines; app code under src/, Supabase edge functions under supabase/). Implement only the source files listed below. Do NOT create or modify tests; hidden tests are already in place. No npm dependencies are installed, so you cannot run jest or tsc. To run a TypeScript file use: node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs <file.ts> (put scratch files under $TMPDIR and delete them). Bug report: in the payment/usage history, a payment made late last night (e.g. 23:00) is labeled '오늘' when the user opens the app the next morning, and other entries are sometimes off by a day. Goal: formatPaymentDate in src/utils/text/dateFormat.ts must label entries by calendar day in the device's local timezone (today, yesterday, N days ago), not by elapsed 24-hour periods. Constraints: output strings keep today's formats ('오늘 - 10월 30일', '어제 - 10월 29일', '3일 전 - 10월 27일', and just '10월 20일' for 7 or more days ago); signature unchanged. Done when: the hidden tests (run with TZ=Asia/Seoul) pass.",
+   "allow_paths": "src/utils/**",
+   "acceptance_criteria": "calendar-day labels in local time, formats unchanged",
+   "verify_command": "TZ=Asia/Seoul node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs --test tests/test_bug_payment_date.test.ts",
+   "protected_globs": [
+    "tests/test_bug_payment_date.test.ts",
+    "src/**/__tests__/**"
+   ],
+   "golden_test": "golden/tests/test_bug_payment_date.test.ts",
+   "split": "heldout",
+   "src_files": [
+    "src/utils/text/dateFormat.ts"
+   ]
+  },
+  {
+   "id": "feature-retry-options",
+   "difficulty": "hard",
+   "category": "feature",
+   "title": "withRetry / withSupabaseRetry: options object with shouldRetry and onRetry",
+   "description": "The project is saha, a React Native + TypeScript fortune-telling/chat app (about 31k lines; app code under src/, Supabase edge functions under supabase/). Implement only the source files listed below. Do NOT create or modify tests; hidden tests are already in place. No npm dependencies are installed, so you cannot run jest or tsc. To run a TypeScript file use: node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs <file.ts> (put scratch files under $TMPDIR and delete them). Feature: callers of withRetry and withSupabaseRetry (src/utils/network/retry.ts) want to retry on errors other than network errors (e.g. rate limits) and to log each retry. Goal: both functions accept, as their second argument, either the existing positional maxRetries (with delayMs third) or an options object { maxRetries?, delayMs?, shouldRetry?, onRetry? }. Defaults stay 2 retries and 500 ms. shouldRetry(error, attempt) replaces the built-in network-error check when given. onRetry(error, attempt, waitMs) is called right before each wait. attempt counts from 1 for the first retry, and the wait before retry n stays delayMs * n. Constraints: every existing call site keeps working unchanged; withRetry still rethrows the last error and withSupabaseRetry still returns the last { data, error } result when it gives up; export a RetryOptions type. Done when: the hidden tests pass.",
+   "allow_paths": "src/utils/**",
+   "acceptance_criteria": "options object works for both helpers, positional calls unchanged",
+   "verify_command": "TZ=Asia/Seoul node --import /home/box/.local/lib/node_modules/tsx/dist/loader.mjs --test tests/test_feature_retry_options.test.ts",
+   "protected_globs": [
+    "tests/test_feature_retry_options.test.ts",
+    "src/**/__tests__/**"
+   ],
+   "golden_test": "golden/tests/test_feature_retry_options.test.ts",
+   "split": "heldout",
+   "src_files": [
+    "src/utils/network/retry.ts"
+   ]
+  }
+ ]
+}

@@ -18,6 +18,5 @@ dist/
 build/
 
 # Editor / misc
-.aider*
 .DS_Store
 *.log

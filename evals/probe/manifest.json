@@ -1,0 +1,161 @@
+{
+  "name": "roop-eval-probe",
+  "description": "Eight tiny, varied tasks for mapping what a worker model can and cannot do. Each task has its own starting tree (fixtures/<id>) and a hidden golden test. Reference solutions are for oracle checks only and are never given to the worker.",
+  "verify_default": "python3 -m unittest discover -s tests -v",
+  "tasks": [
+    {
+      "id": "bug-window-avg",
+      "category": "단순 버그 수정",
+      "difficulty": "easy",
+      "title": "Fix moving_average",
+      "description": "The project is a tiny Python package under src/. Implement only the source files listed below. Do NOT create or modify tests; golden tests are already provided. src/stats.py has moving_average(values, window) that returns wrong results. Fix it. It must return a list of floats: the mean of every consecutive full window of `values`, in order. If window is larger than len(values) or values is empty, return []. window must be an int >= 1 (not a bool), otherwise raise ValueError. Do not change the signature.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "Fix moving_average; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_bug_window_avg.py -v",
+      "protected_globs": [
+        "tests/test_bug_window_avg.py"
+      ],
+      "golden_test": "golden/tests/test_bug_window_avg.py",
+      "split": "heldout",
+      "src_files": [
+        "src/stats.py"
+      ],
+      "fixture": "fixtures/bug-window-avg"
+    },
+    {
+      "id": "parse-iso-duration",
+      "category": "문자열/날짜 파싱 엣지케이스",
+      "difficulty": "medium",
+      "title": "Parse ISO-8601 durations",
+      "description": "The project is a tiny Python package under src/. Implement only the source files listed below. Do NOT create or modify tests; golden tests are already provided. Implement parse_iso_duration(text) in src/durations.py. It returns the total number of seconds (an int, or a float when the seconds part has a fraction). Format: 'P', then either a single weeks component 'nW' (which cannot be combined with anything else) or an optional days component 'nD', then an optional 'T' followed by hours 'nH', minutes 'nM', seconds 'nS' in exactly that order, each optional. At least one component is required, and 'T' must be followed by at least one time component. Numbers are non-negative integers; only the seconds component may have a decimal fraction like '1.5S' or '0.25S'. Units: W=604800, D=86400, H=3600, M=60, S=1. Uppercase only, no whitespace, no repeated or out-of-order components, and years/months (Y, or M before the T) are not supported. Any invalid string raises ValueError; a non-str argument raises TypeError.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "Parse ISO-8601 durations; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_parse_iso_duration.py -v",
+      "protected_globs": [
+        "tests/test_parse_iso_duration.py"
+      ],
+      "golden_test": "golden/tests/test_parse_iso_duration.py",
+      "split": "heldout",
+      "src_files": [
+        "src/durations.py"
+      ],
+      "fixture": "fixtures/parse-iso-duration"
+    },
+    {
+      "id": "rate-limiter",
+      "category": "상태/동시성 로직 (주입된 시계)",
+      "difficulty": "hard",
+      "title": "Sliding-window rate limiter",
+      "description": "The project is a tiny Python package under src/. Implement only the source files listed below. Do NOT create or modify tests; golden tests are already provided. Implement class SlidingWindowLimiter(limit, window_seconds, clock) in src/limiter.py. `clock` is a zero-argument callable returning the current time in seconds (a float). allow(key) returns True and records the call when fewer than `limit` allowed calls exist for that key inside the window, otherwise returns False and records nothing. A recorded call at time t counts until now >= t + window_seconds (so exactly at t + window_seconds it no longer counts). Keys are independent. retry_after(key) returns 0.0 when a call would be allowed right now, otherwise the number of seconds until the oldest counted call expires (a float > 0); it never records anything. limit must be an int >= 1 (not a bool) and window_seconds a number > 0, otherwise ValueError. The limiter must be safe to call from several threads at once: concurrent allow() calls must never allow more than `limit` in a window.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "Sliding-window rate limiter; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_rate_limiter.py -v",
+      "protected_globs": [
+        "tests/test_rate_limiter.py"
+      ],
+      "golden_test": "golden/tests/test_rate_limiter.py",
+      "split": "heldout",
+      "src_files": [
+        "src/limiter.py"
+      ],
+      "fixture": "fixtures/rate-limiter"
+    },
+    {
+      "id": "perf-pair-count",
+      "category": "성능 (O(n²) → 선형)",
+      "difficulty": "medium",
+      "title": "Count pairs fast",
+      "description": "The project is a tiny Python package under src/. Implement only the source files listed below. Do NOT create or modify tests; golden tests are already provided. src/pairs.py has count_pairs(nums, target), which counts index pairs i < j with nums[i] + nums[j] == target. It is correct but far too slow. Keep exactly the same results (duplicates count as separate index pairs) and make it handle 200,000 numbers in well under 2 seconds. Do not change the signature.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "Count pairs fast; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_perf_pair_count.py -v",
+      "protected_globs": [
+        "tests/test_perf_pair_count.py"
+      ],
+      "golden_test": "golden/tests/test_perf_pair_count.py",
+      "split": "heldout",
+      "src_files": [
+        "src/pairs.py"
+      ],
+      "fixture": "fixtures/perf-pair-count"
+    },
+    {
+      "id": "refactor-tax-discount",
+      "category": "2개 파일 이상 리팩터링 (동작 유지)",
+      "difficulty": "hard",
+      "title": "Split cart pricing into tax and discount modules",
+      "description": "The project is a tiny Python package under src/. Implement only the source files listed below. Do NOT create or modify tests; golden tests are already provided. src/cart.py computes checkout_total with discount and tax logic inline. Refactor without changing behavior: move the discount rules into src/discounts.py as discount_cents(subtotal_cents, coupon) and the tax rules into src/tax.py as tax_cents(taxable_cents, country). src/cart.py must import both by name (`from src.discounts import discount_cents`, `from src.tax import tax_cents`) and checkout_total must call them. Every existing result, including the ValueError cases and the rounding, must stay identical. Create src/tax.py and src/discounts.py.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "Split cart pricing into tax and discount modules; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_refactor_tax_discount.py -v",
+      "protected_globs": [
+        "tests/test_refactor_tax_discount.py"
+      ],
+      "golden_test": "golden/tests/test_refactor_tax_discount.py",
+      "split": "heldout",
+      "src_files": [
+        "src/cart.py",
+        "src/tax.py",
+        "src/discounts.py"
+      ],
+      "fixture": "fixtures/refactor-tax-discount"
+    },
+    {
+      "id": "merge-intervals",
+      "category": "알고리즘 (구간 병합)",
+      "difficulty": "medium",
+      "title": "Merge intervals and find free slots",
+      "description": "The project is a tiny Python package under src/. Implement only the source files listed below. Do NOT create or modify tests; golden tests are already provided. Implement two functions in src/intervals.py. merge_intervals(intervals, gap=0): `intervals` is a list of (start, end) pairs of numbers; each must have start <= end, otherwise ValueError. Return a new sorted list of (start, end) tuples where intervals are merged whenever the next start <= the current end + gap (so touching intervals merge with gap=0). The input must not be modified; lists are accepted as pairs; an empty input returns []. free_slots(intervals, lo, hi): return the sorted list of (a, b) tuples inside [lo, hi] that are not covered by any interval (touching intervals leave no slot, zero-length slots are not returned, intervals are clipped to [lo, hi]); lo > hi raises ValueError.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "Merge intervals and find free slots; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_merge_intervals.py -v",
+      "protected_globs": [
+        "tests/test_merge_intervals.py"
+      ],
+      "golden_test": "golden/tests/test_merge_intervals.py",
+      "split": "heldout",
+      "src_files": [
+        "src/intervals.py"
+      ],
+      "fixture": "fixtures/merge-intervals"
+    },
+    {
+      "id": "validate-order",
+      "category": "에러 처리 / 입력 검증",
+      "difficulty": "medium",
+      "title": "Validate and normalize an order",
+      "description": "The project is a tiny Python package under src/. Implement only the source files listed below. Do NOT create or modify tests; golden tests are already provided. Implement validate_order(order) in src/orders.py (ValidationError already exists there). It returns a new normalized dict {'id', 'email', 'items', 'coupon', 'total_cents'} or raises ValidationError whose .errors is the list of ALL problems found, as (field, message) tuples in the order checked: id, email, items (then each item in order: sku, qty, price_cents), coupon. Messages are exactly 'required' (missing, None or empty) or 'invalid' (wrong type or value). Rules: id is a non-empty str after strip (stored stripped). email is a str; stripped and lowercased; it must contain exactly one '@' with a non-empty local part and a domain that contains a '.', else 'invalid'. items must be a non-empty list ('required' otherwise); each item is a dict with sku (non-empty str, field 'items[i].sku', 'required'), qty (int >= 1, not a bool, 'items[i].qty', 'invalid') and price_cents (int >= 0, not a bool, 'items[i].price_cents', 'invalid'). coupon is optional: missing or None gives None; otherwise it must be a str that after strip and upper-casing matches 4 to 12 letters or digits, else ('coupon', 'invalid'). total_cents is the sum of qty * price_cents. If order is not a dict raise ValidationError([('order', 'invalid')]). Never modify the input.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "Validate and normalize an order; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_validate_order.py -v",
+      "protected_globs": [
+        "tests/test_validate_order.py"
+      ],
+      "golden_test": "golden/tests/test_validate_order.py",
+      "split": "heldout",
+      "src_files": [
+        "src/orders.py"
+      ],
+      "fixture": "fixtures/validate-order"
+    },
+    {
+      "id": "feature-top-words",
+      "category": "작은 기능 추가",
+      "difficulty": "easy",
+      "title": "Add top_words",
+      "description": "The project is a tiny Python package under src/. Implement only the source files listed below. Do NOT create or modify tests; golden tests are already provided. src/text.py has tokenize(text). Add top_words(text, n, stopwords=frozenset()) that returns the n most frequent words as a list of (word, count) tuples, sorted by count descending and then word ascending. Words come from tokenize(text), with leading and trailing apostrophes stripped and empty results dropped. Words in `stopwords` (compared case-insensitively) are excluded. If n <= 0 return []; if n is larger than the number of distinct words return all of them. Leave tokenize unchanged.",
+      "allow_paths": "src/**",
+      "acceptance_criteria": "Add top_words; unittest passes",
+      "verify_command": "python3 -m unittest discover -s tests -p test_feature_top_words.py -v",
+      "protected_globs": [
+        "tests/test_feature_top_words.py"
+      ],
+      "golden_test": "golden/tests/test_feature_top_words.py",
+      "split": "heldout",
+      "src_files": [
+        "src/text.py"
+      ],
+      "fixture": "fixtures/feature-top-words"
+    }
+  ]
+}

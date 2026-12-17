@@ -11,6 +11,7 @@ from roop.executor.agent import AgentExecutor, ExecutionResult
 from roop.executor.json_util import parse_json_object
 from roop.harness.fs_guard import WriteGuard
 from roop.harness.tools import FileTransaction, ToolHarness
+from roop.engines.lessons import LessonStore as EvalLessonStore
 from roop.memory.lessons import Lesson, LessonStore
 from roop.orchestrator.loop import OrchestratorLoop, TickResult
 from roop.orchestrator.tasks import Task, TaskStatus, TaskStore
@@ -638,3 +639,82 @@ def test_locked_tests_write_gets_immediate_src_only_feedback(tmp_path: Path) -> 
     assert "implementation AND tests" not in prompt
     assert "Add tests/" not in prompt
     assert "Create tests/" not in prompt
+
+
+def test_orchestrator_records_failures_and_injects_lessons_on_retry(tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    class FakeModel:
+        def chat(self, messages, *, model=None):
+            seen.append("\n".join(str(getattr(item, "content", item)) for item in messages))
+            return ModelResponse(
+                content='{"files":[{"path":"src/x.py","content":"x=1\\n"}]}',
+                model="fake",
+            )
+
+        def is_available(self) -> bool:
+            return True
+
+        def list_models(self) -> list[str]:
+            return ["fake"]
+
+    project = tmp_path / "app"
+    (project / "src").mkdir(parents=True)
+    (project / ".agent" / "project").mkdir(parents=True)
+    (project / ".agent" / "project" / "overview.md").write_text("x\n", encoding="utf-8")
+    db = project / ".agent" / "tasks.sqlite3"
+    store = TaskStore(db)
+    store.create_task(
+        "fail twice",
+        allow_paths="src/**",
+        verify_command="false",
+        max_retries=3,
+    )
+    loop = OrchestratorLoop.from_database(
+        db,
+        project_root=project,
+        role=AgentRole.CODER,
+        execute=True,
+        model=FakeModel(),
+    )
+    first = loop.tick()
+    assert first.green is False
+    lessons = EvalLessonStore(project / ".roop" / "lessons.jsonl")
+    rows = lessons.load()
+    assert rows and rows[0]["status"] == "failed" and rows[0]["task_id"] == "fail twice"
+    second = loop.tick()
+    assert second.green is False
+    assert "Lessons from earlier runs" in seen[1]
+    assert "fail twice" in seen[1]
+
+
+def test_orchestrator_no_lessons_writes_nothing(tmp_path: Path) -> None:
+    class FakeModel:
+        def chat(self, messages, *, model=None):
+            return ModelResponse(
+                content='{"files":[{"path":"src/x.py","content":"x=1\\n"}]}',
+                model="fake",
+            )
+
+        def is_available(self) -> bool:
+            return True
+
+        def list_models(self) -> list[str]:
+            return ["fake"]
+
+    project = tmp_path / "app"
+    (project / "src").mkdir(parents=True)
+    db = project / ".agent" / "tasks.sqlite3"
+    store = TaskStore(db)
+    store.create_task("n", allow_paths="src/**", verify_command="false", max_retries=3)
+    loop = OrchestratorLoop.from_database(
+        db,
+        project_root=project,
+        role=AgentRole.CODER,
+        execute=True,
+        model=FakeModel(),
+        use_lessons=False,
+    )
+    loop.tick()
+    assert not (project / ".roop" / "lessons.jsonl").exists()
+

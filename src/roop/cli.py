@@ -30,6 +30,8 @@ tasks_app: typer.Typer = typer.Typer(help="Inspect and manage the SQLite task qu
 eval_app: typer.Typer = typer.Typer(help="Evaluation suite enqueue / run")
 app.add_typer(tasks_app, name="tasks")
 app.add_typer(eval_app, name="eval")
+rules_app: typer.Typer = typer.Typer(help="Global failure-pattern rules that improve every task")
+app.add_typer(rules_app, name="rules")
 
 DEFAULT_DB: Path = Path(".agent/roop-tasks.sqlite3")
 DEFAULT_EVAL_DB: Path = Path(".agent/roop-eval.sqlite3")
@@ -112,6 +114,12 @@ def tick_command(
         "--dry-run",
         help="Execute with synthetic JSON (no Ollama)",
     ),
+    lessons_path: Optional[Path] = typer.Option(
+        None,
+        "--lessons-path",
+        help="Lessons file (default <project>/.roop/lessons.jsonl); use --no-lessons to skip",
+    ),
+    no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
 ) -> None:
     """Run one orchestrator tick. Use --execute/--dry-run for real harness."""
     agent_role: AgentRole = _parse_role(role)
@@ -127,6 +135,8 @@ def tick_command(
         build_context=not no_context,
         execute=should_execute,
         dry_run=dry_run,
+        use_lessons=not no_lessons,
+        lessons_path=lessons_path,
     )
     result: TickResult = loop.tick()
     typer.echo(result.message)
@@ -157,6 +167,12 @@ def night_command(
         "--max-seconds",
         help="Optional wall-clock hard stop; commits wip/ branch when hit",
     ),
+    lessons_path: Optional[Path] = typer.Option(
+        None,
+        "--lessons-path",
+        help="Lessons file (default <project>/.roop/lessons.jsonl); use --no-lessons to skip",
+    ),
+    no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
 ) -> None:
     """Drain the queue and write a morning report under ``.agent/reports/``."""
     from roop.scheduler.night import NightRunResult, NightScheduler
@@ -170,6 +186,8 @@ def night_command(
         dry_run=dry_run,
         max_ticks=max_ticks,
         max_seconds=max_seconds,
+        use_lessons=not no_lessons,
+        lessons_path=lessons_path,
     )
     result: NightRunResult = scheduler.run()
     typer.echo(
@@ -527,7 +545,7 @@ def eval_compare_command(
         dir_okay=True,
         help="Workspace for per-task scratch directories and the scorecard",
     ),
-    engine: str = typer.Option(..., "--engine", help="roop or aider"),
+    engine: str = typer.Option(..., "--engine", help="roop or grok"),
     split: str = typer.Option("heldout", "--split", help="practice or heldout"),
     difficulty: Optional[str] = typer.Option(
         None,
@@ -554,6 +572,266 @@ def eval_compare_command(
     )
     typer.echo(render_best_of_scorecard(aggregate_best_of(results)))
     typer.echo(f"tasks={len(results)} workspace={project}")
+
+
+@eval_app.command("retry")
+def eval_retry_command(
+    project: Path = typer.Option(
+        ...,
+        "--project",
+        exists=False,
+        file_okay=False,
+        dir_okay=True,
+        help="Workspace for per-task scratch directories, results.jsonl and summary.txt",
+    ),
+    split: str = typer.Option("heldout", "--split", help="practice or heldout"),
+    difficulty: Optional[str] = typer.Option(
+        None,
+        "--difficulty",
+        help="Optional filter: v1 easy or medium, v2 single or multi",
+    ),
+    task: Optional[list[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable)"),
+    max_local: int = typer.Option(3, "--max-local", help="Local attempts per task"),
+    suite: Optional[Path] = typer.Option(
+        None,
+        "--suite",
+        help="Eval manifest path (default evals/v1/manifest.json; v2 is evals/v2/manifest.json)",
+    ),
+    attempt_timeout: Optional[float] = typer.Option(
+        None,
+        "--attempt-timeout",
+        help="Seconds before the worker process group is killed (default 600)",
+    ),
+    lessons_path: Optional[Path] = typer.Option(
+        None,
+        "--lessons-path",
+        help="Lessons file (default $ROOP_LESSONS_PATH or ~/.roop/lessons.jsonl); use --no-lessons to skip",
+    ),
+    no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
+    rules_path: Optional[Path] = typer.Option(
+        None,
+        "--rules-path",
+        help="Global failure rules file (default $ROOP_RULES_PATH or ~/.roop/rules.jsonl)",
+    ),
+    no_rules: bool = typer.Option(False, "--no-rules", help="Do not read or write the global failure rules"),
+    rule_min_occurrences: int = typer.Option(
+        2, "--rule-min-occurrences", help="Promote a failure pattern to a prompt rule after this many tasks/runs"
+    ),
+    no_checklist: bool = typer.Option(False, "--no-checklist", help="Do not add the edge-case checklist"),
+    max_diff_lines: int = typer.Option(
+        80, "--max-diff-lines", help="Discard a retry that changes more lines than this (0 = off)"
+    ),
+    max_new_file_lines: int = typer.Option(
+        200,
+        "--max-new-file-lines",
+        help="Discard a newly created editable file over this many lines (0 = off)",
+    ),
+) -> None:
+    """Failure-aware retry loop with the Grok Build worker."""
+    from roop.engines.lessons import default_lessons_path
+    from roop.engines.rules import default_rules_path
+    from roop.eval.compare import load_compare_suite
+    from roop.eval.retry_eval import run_retry_eval
+
+    def on_attempt(task_id: str, record) -> None:  # type: ignore[no-untyped-def]
+        state: str = "pass" if record.passed else record.kind
+        typer.echo(f"  {task_id} attempt {record.index + 1} [{record.engine}] {state} ({record.elapsed_seconds:.0f}s)")
+
+    from roop.engines.grok_engine import GrokBuildEngine
+
+    local_engine = GrokBuildEngine(timeout_seconds=attempt_timeout or 600.0)
+    rows = run_retry_eval(
+        engine=local_engine,
+        suite=load_compare_suite(suite),
+        workspace=project,
+        split=split,
+        difficulty=difficulty,
+        task_ids=list(task) if task else None,
+        max_local_attempts=max_local,
+        on_attempt=on_attempt,
+        lessons_path=None if no_lessons else (lessons_path or default_lessons_path()),
+        rules_path=None if no_rules else (rules_path or default_rules_path()),
+        rule_min_occurrences=rule_min_occurrences,
+        edge_checklist=not no_checklist,
+        max_diff_lines=max_diff_lines,
+        max_new_file_lines=max_new_file_lines,
+    )
+    typer.echo((project / "summary.txt").read_text(encoding="utf-8").rstrip())
+    typer.echo(f"tasks={len(rows)} workspace={project}")
+
+
+
+def _overnight_spend_snapshot(
+    base_url: str,
+    fallback_base_url: str,
+    base_key_env: str,
+    fallback_key_env: str,
+):
+    from roop.engines.routing import OPENROUTER_BASE_URL, openrouter_spend_snapshot
+
+    for url, key_env in ((base_url, base_key_env), (fallback_base_url, fallback_key_env)):
+        if "openrouter.ai" in (url or ""):
+            return openrouter_spend_snapshot(url or OPENROUTER_BASE_URL, key_env)
+    return None
+
+
+@eval_app.command("overnight")
+def eval_overnight_command(
+    project: Path = typer.Option(
+        ...,
+        "--project",
+        exists=False,
+        file_okay=False,
+        dir_okay=True,
+        help="Workspace for per-task worktrees, results.jsonl and summary.txt",
+    ),
+    split: str = typer.Option("heldout", "--split", help="practice or heldout"),
+    difficulty: Optional[str] = typer.Option(None, "--difficulty"),
+    task: Optional[list[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable)"),
+    suite: Optional[Path] = typer.Option(
+        None,
+        "--suite",
+        help="Eval manifest (default evals/v2/manifest.json)",
+    ),
+    base_model: str = typer.Option("qwen/qwen3-coder", "--base-model"),
+    base_url: str = typer.Option("https://openrouter.ai/api/v1", "--base-url"),
+    base_key_env: str = typer.Option("OPENROUTER_API_KEY", "--base-key-env"),
+    fallback_model: str = typer.Option("moonshotai/kimi-k2.7-code", "--fallback-model"),
+    fallback_base_url: str = typer.Option("https://openrouter.ai/api/v1", "--fallback-base-url"),
+    fallback_key_env: str = typer.Option("OPENROUTER_API_KEY", "--fallback-key-env"),
+    max_attempts: int = typer.Option(3, "--max-attempts"),
+    attempt_timeout: float = typer.Option(600.0, "--attempt-timeout"),
+    fallback_timeout: float = typer.Option(
+        180.0,
+        "--fallback-timeout",
+        help="Seconds for the stronger fallback attempt. Shorter than --attempt-timeout so a hung fallback dies sooner.",
+    ),
+    max_cost_usd: float = typer.Option(5.0, "--max-cost-usd"),
+    lessons_path: Optional[Path] = typer.Option(
+        None,
+        "--lessons-path",
+        help="Lessons file (default $ROOP_LESSONS_PATH or ~/.roop/lessons.jsonl); use --no-lessons to skip",
+    ),
+    no_lessons: bool = typer.Option(False, "--no-lessons", help="Do not read or write lessons"),
+    rules_path: Optional[Path] = typer.Option(
+        None,
+        "--rules-path",
+        help="Global failure rules file (default $ROOP_RULES_PATH or ~/.roop/rules.jsonl)",
+    ),
+    no_rules: bool = typer.Option(False, "--no-rules", help="Do not read or write the global failure rules"),
+    rule_min_occurrences: int = typer.Option(
+        2, "--rule-min-occurrences", help="Promote a failure pattern to a prompt rule after this many tasks/runs"
+    ),
+    no_checklist: bool = typer.Option(False, "--no-checklist", help="Do not add the edge-case checklist"),
+    max_diff_lines: int = typer.Option(
+        80, "--max-diff-lines", help="Discard a retry that changes more lines than this (0 = off)"
+    ),
+    max_new_file_lines: int = typer.Option(
+        200,
+        "--max-new-file-lines",
+        help="Discard a newly created editable file over this many lines (0 = off)",
+    ),
+    no_fallback: bool = typer.Option(False, "--no-fallback", help="All attempts use the base model"),
+    grok_model: str = typer.Option("qwen4-or", "--grok-model", help="Model key in ~/.grok/config.toml"),
+    grok_max_turns: int = typer.Option(25, "--grok-max-turns", help="Turn limit per Grok Build attempt"),
+    grok_fallback_model: str = typer.Option(
+        "kimi-or", "--grok-fallback-model", help="Model key in ~/.grok/config.toml for the stronger fallback attempt"
+    ),
+) -> None:
+    """Grok Build worker on the OpenRouter base model, with one stronger Grok Build fallback attempt."""
+    from roop.engines.grok_engine import GrokBuildEngine
+    from roop.engines.lessons import default_lessons_path
+    from roop.engines.rules import default_rules_path
+    from roop.engines.routing import (
+        ModelSpec,
+        RouteConfig,
+        split_attempts,
+    )
+    from roop.eval.retry_eval import run_retry_eval
+    from roop.eval.suite import load_suite, v2_suite_path
+
+    config = RouteConfig(
+        base=ModelSpec(name=base_model, base_url=base_url, key_env=base_key_env),
+        fallback=(
+            None
+            if no_fallback
+            else ModelSpec(name=fallback_model, base_url=fallback_base_url, key_env=fallback_key_env)
+        ),
+        max_attempts=max_attempts,
+        attempt_timeout_seconds=attempt_timeout,
+        max_cost_usd=max_cost_usd,
+    )
+    problem: str = config.problem()
+    if problem:
+        typer.echo(f"overnight unavailable: {problem}", err=True)
+        raise typer.Exit(code=1)
+    _ollama_n, base_n, fallback_n = split_attempts(
+        max_attempts,
+        fallback=config.fallback is not None,
+        ollama_first=False,
+    )
+    base_engine = GrokBuildEngine(
+        model=grok_model,
+        price_model=config.base.name,
+        timeout_seconds=attempt_timeout,
+        max_turns=grok_max_turns,
+    )
+    fallback = config.fallback
+    fallback_engine = (
+        GrokBuildEngine(
+            model=grok_fallback_model,
+            price_model=fallback.name,
+            timeout_seconds=fallback_timeout,
+            max_turns=grok_max_turns,
+        )
+        if fallback and fallback_n
+        else None
+    )
+    route: str = f"base {base_engine.name} | " + (
+        f"fallback {fallback_engine.name}"
+        if fallback
+        else "no fallback"
+    )
+    typer.echo(f"route: {route}")
+    typer.echo(
+        f"caps: attempts={config.max_attempts} timeout={attempt_timeout:.0f}s "
+        f"fallback_timeout={fallback_timeout:.0f}s max_usd={max_cost_usd}"
+    )
+
+    def on_attempt(task_id: str, record) -> None:  # type: ignore[no-untyped-def]
+        state: str = "pass" if record.passed else record.kind
+        typer.echo(
+            f"  {task_id} attempt {record.index + 1} [{record.model or record.engine}] {state} "
+            f"({record.elapsed_seconds:.0f}s) tokens={record.input_tokens}/{record.output_tokens} "
+            f"cache={record.cached_tokens} usd={record.cost_usd:.6f}"
+            + (f" patterns={','.join(record.patterns)}" if record.patterns else "")
+            + (f" stall_retries={record.stall_retries}" if record.stall_retries else "")
+        )
+
+    rows = run_retry_eval(
+        engine=base_engine,
+        suite=load_suite(suite or v2_suite_path()),
+        workspace=project,
+        split=split,
+        difficulty=difficulty,
+        task_ids=list(task) if task else None,
+        max_local_attempts=base_n,
+        escalation_engine=fallback_engine,
+        escalation_attempts=fallback_n,
+        max_seconds=config.max_attempts * attempt_timeout,
+        max_cost_usd=max_cost_usd,
+        verify=True,
+        on_attempt=on_attempt,
+        spend_snapshot=_overnight_spend_snapshot(base_url, fallback_base_url, base_key_env, fallback_key_env),
+        lessons_path=None if no_lessons else (lessons_path or default_lessons_path()),
+        rules_path=None if no_rules else (rules_path or default_rules_path()),
+        rule_min_occurrences=rule_min_occurrences,
+        edge_checklist=not no_checklist,
+        max_diff_lines=max_diff_lines,
+        max_new_file_lines=max_new_file_lines,
+    )
+    typer.echo((project / "summary.txt").read_text(encoding="utf-8").rstrip())
+    typer.echo(f"tasks={len(rows)} workspace={project}")
 
 
 @tasks_app.command("list")
@@ -646,6 +924,52 @@ def _resolve_project_root(
     if cwd_agent.is_dir():
         return Path.cwd()
     return None
+
+
+@rules_app.command("seed")
+def rules_seed_command(
+    lessons: list[Path] = typer.Argument(..., help="Lessons files (lessons.jsonl) to classify and count"),
+    rules_path: Optional[Path] = typer.Option(
+        None, "--rules-path", help="Rules file (default $ROOP_RULES_PATH or ~/.roop/rules.jsonl)"
+    ),
+    min_occurrences: int = typer.Option(2, "--rule-min-occurrences"),
+) -> None:
+    """Count the failures in existing lessons files as failure patterns (safe to repeat)."""
+    from roop.engines.rules import RuleStore, default_rules_path, seed_from_lessons
+
+    target: Path = rules_path or default_rules_path()
+    store: RuleStore = RuleStore(target, min_occurrences=min_occurrences)
+    for path in lessons:
+        changes = seed_from_lessons(store, path)
+        typer.echo(f"{path}: {len(changes)} failure rows classified")
+    store.reconcile()
+    _echo_rules(store)
+
+
+@rules_app.command("show")
+def rules_show_command(
+    rules_path: Optional[Path] = typer.Option(
+        None, "--rules-path", help="Rules file (default $ROOP_RULES_PATH or ~/.roop/rules.jsonl)"
+    ),
+) -> None:
+    """List every failure pattern, how often it was seen, and which are active rules."""
+    from roop.engines.rules import RuleStore, default_rules_path
+
+    _echo_rules(RuleStore(rules_path or default_rules_path()))
+
+
+def _echo_rules(store) -> None:  # type: ignore[no-untyped-def]
+    rows = store.load()
+    typer.echo(f"rules file: {store.path} (promote at {store.min_occurrences}x)")
+    if not rows:
+        typer.echo("(no patterns yet)")
+        return
+    for row in sorted(rows, key=lambda item: (-int(item.get("count") or 0), str(item["pattern"]))):
+        state: str = "infra" if row.get("infra") else ("ACTIVE RULE" if row.get("promoted") else "counting")
+        typer.echo(
+            f"{row['pattern']}\t{row.get('count')}x\ttasks={','.join(row.get('tasks') or [])}\t{state}"
+            f"\tapplied={row.get('applied')} helped={row.get('helped')}"
+        )
 
 
 if __name__ == "__main__":

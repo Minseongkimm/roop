@@ -1,0 +1,21 @@
+route: base grok:qwen/qwen4-35b-a3b | no fallback
+caps: attempts=3 timeout=600s fallback_timeout=180s max_usd=0.12
+  email-normalize attempt 1 [qwen/qwen4-35b-a3b] pass (23s) tokens=85251/2589 cache=63104 usd=0.000980
+  waitlist-promote attempt 1 [qwen/qwen4-35b-a3b] pass (11s) tokens=118608/1929 cache=93568 usd=0.000991
+  audit-fields attempt 1 [qwen/qwen4-35b-a3b] pass (38s) tokens=170130/10141 cache=148608 usd=0.002155
+  refactor-pricing attempt 1 [qwen/qwen4-35b-a3b] pass (200s) tokens=335998/54798 cache=307584 usd=0.008942
+  import-legacy attempt 1 [qwen/qwen4-35b-a3b] scope (243s) tokens=192986/35175 cache=171392 usd=0.005789 patterns=other
+  import-legacy attempt 2 [qwen/qwen4-35b-a3b] format (37s) tokens=76440/4935 cache=48000 usd=0.001451 patterns=other
+  import-legacy attempt 3 [qwen/qwen4-35b-a3b] scope (78s) tokens=125581/6231 cache=101952 usd=0.001587 patterns=other
+tasks=5 first-pass 4/5 (80%) | local eventual 4/5 (80%) | eventual incl. API 4/5 (80%) | escalated 0 solved 0 | avg local attempts 1.40
+failure kinds: scope 2, format 1
+PASS	email-normalize	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+PASS	waitlist-promote	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+PASS	audit-fields	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+PASS	refactor-pricing	first=1	local=1	api=0	attempts=1	stop=pass	kinds=-
+FAIL	import-legacy	first=0	local=0	api=0	attempts=3	stop=attempt_cap	kinds=scope,format,scope
+tasks=5 workspace=/home/box/roop-runs/tips
+
+real	14m40.487s
+user	0m5.874s
+sys	0m2.340s
